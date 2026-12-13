@@ -12,7 +12,7 @@ import {
     IconChevronUpOutlineRegular,
     Input,
     Tag,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { STYLE, INLINE_ROW, ROW_TAIL, TREE_INDENT } from '../styles'
 import { useT } from './panel-translate'
 import type { ToolRow, SkillRowOut, GroupHeadProps, ToolPickerProps, SkillPickerProps } from './panel-types'

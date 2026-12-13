@@ -23,8 +23,8 @@
  * 之后，而前台派活要等整个 turn 跑完才返回）。
  *
  * 唯一一条登记路径是**派活前预生成会话 id**：`startActivation` 接受调用方指定的
- * `childId`（只有 local 后端采纳，派活前用 `prepareContinuable` 守卫把不支持的传输层
- * 挡下），所以映射在调用**前**就写好了——零竞态。`agent/created`（挂工具面）与装配期
+ * `childId`（只有声明了 `continuable: true` 的传输层采纳，派活前用这条声明做守卫把
+ * 不支持的传输层挡下），所以映射在调用**前**就写好了——零竞态。`agent/created`（挂工具面）与装配期
  * （拼段）都只查这张表，没有第二条补建路径。
  *
  * **已知边界**：映射只在内存里。DSH 重启后旧子会话的映射丢失 ⇒ 该子代理的装配退回
@@ -94,8 +94,9 @@ import {
     startedText,
 } from './delegate-batch.js'
 import { resolvePresetId } from './preset.js'
-import { RELAY_PROVIDER, chainOf } from './relay-state.js'
-import { relayReady } from './relay.js'
+import type { RelayChain } from './relay-state.js'
+import { RELAY_PROVIDER, chainOf, chainWithInheritedHead, completeRouteOf, fallbacksOf, isModelInherited } from './relay-state.js'
+import { noteChildRelayChain, relayReady } from './relay.js'
 
 /** 交给 `ctx.subagents.startActivation()` 的规格：rc.2 起是顶层扁平形状，`prompt` / `parent` / `agentOptions` 都在顶层。 */
 interface ActivationSpec {
@@ -121,16 +122,22 @@ interface ActivationSpec {
  * 宿主 `subagents` 服务（派活层只用 `startActivation` / `getProvider`）。
  *
  * alpha.5 起 `start` 与 `startContinuable` 双双删除，只剩这一个入口：子代理可不可续接由
- * **传输层的能力**决定，不再是请求侧的开关。
+ * **传输层的能力**决定，不再是请求侧的开关。0.3.0-rc.1 起这份能力位由方法改成声明字段
+ * `continuable: true`（见 `SubagentProvider`），派活前的守卫跟着改判它。
  */
 interface SubagentsService {
     startActivation(spec: ActivationSpec): Promise<SubagentActivation>
     getProvider?(provider: string): SubagentProvider | undefined
 }
 
-/** 官方子代理传输层的最小形状：有 `prepareContinuable` 才起得了带预生成 `childId` 的 local 子代理。 */
+/**
+ * 官方子代理传输层的最小形状：声明了 `continuable: true` 才起得了带预生成 `childId` 的 local 子代理。
+ *
+ * **存量兼容说明**：0.3.0-rc.1 之前这个能力位是方法 `prepareContinuable`（整树已删除，平台全树 0
+ * 命中）。按旧名判能力会永远判成「不支持」，所以这里只认声明字段；grep 到旧名的地方只有本段说明。
+ */
 interface SubagentProvider {
-    prepareContinuable?: unknown
+    continuable?: true
 }
 
 /**
@@ -291,8 +298,20 @@ function describeSubagent(agentConfig: AgentConfig): string {
         : `${model.provider}/${model.model}`
     // 名册说的始终是**真实模型**（不是中转层的虚拟 id）：派活的人看的是这个代理实际跑谁。
     // 有候选链才补「备用 N」——没链的代理文案一个字都不改。
+    //
+    // 留空主模型的代理链**还不存在**（主候选要等派活那一刻才知道），N 取**配置口径**：完整、
+    // 彼此去重、滤掉自指之后的备用条数。派活时这条备用若与继承来的主候选相同会被去重掉
+    // ⇒ 实际链可能比 N 少一条。
     const chain = chainOf(agentConfig)
-    const standby = chain === undefined ? '' : ` · 备用 ${chain.routes.length - 1}`
+    let standbyCount = 0
+    if (chain !== undefined) {
+        standbyCount = chain.routes.length - 1
+
+    } else if (isModelInherited(agentConfig)) {
+        standbyCount = fallbacksOf(agentConfig).length
+    }
+
+    const standby = standbyCount > 0 ? ` · 备用 ${standbyCount}` : ''
     const name = agentDisplayName(agentConfig)
     const note = agentConfig?.note !== '' ? `：${agentConfig.note}` : ''
     const background = agentConfig?.background ?? 'always-background'
@@ -313,8 +332,18 @@ function noteOf(record: DelegateRecord): DispatchNote {
     }
 }
 
+/** `activationSpecFor` 的结果：启动规格 + 需要冻结的候选链。 */
+interface ActivationPlan {
+    spec: ActivationSpec
+    /**
+     * 只有**继承链**（主模型留空那类）才给：派活时按 childId 冻结（见 `relay.ts` 的
+     * `noteChildRelayChain`）。配置链不给——它照旧每次按配置现算，面板保存即生效。
+     */
+    relayChain?: RelayChain
+}
+
 /**
- * 把代理配置翻译成官方启动规格。
+ * 把代理配置翻译成官方启动规格（外加需要冻结的候选链）。
  *
  * 只翻译**启动时能定下来的**那些：模型路由在这里定；提示词面留给装配期；工具面在
  * 创建窗口挂（`agent/created`，见 `apply.js`）——那两样要改的是子代理的段与视图，
@@ -326,9 +355,9 @@ function noteOf(record: DelegateRecord): DispatchNote {
  * @param label - 给这次的显示名。
  * @param parent - 派活的父 agent。
  * @param signal - 取消信号。
- * @returns 可直接交给 `ctx.subagents.startActivation()` 的规格骨架。
+ * @returns 可直接交给 `ctx.subagents.startActivation()` 的规格骨架 + 要冻结的链。
  */
-function activationSpecFor(agentConfig: AgentConfig | undefined, label: string, parent: unknown, signal: AbortSignal): ActivationSpec {
+function activationSpecFor(agentConfig: AgentConfig | undefined, label: string, parent: unknown, signal: AbortSignal): ActivationPlan {
     const model = agentConfig?.model ?? {}
     const spec: ActivationSpec = {
         provider: SPAWN_PROVIDER,
@@ -339,21 +368,47 @@ function activationSpecFor(agentConfig: AgentConfig | undefined, label: string, 
         signal,
         delivery: 'caller',
     }
+    const plan: ActivationPlan = { spec }
+    // 主模型留空 = 继承本会话；半配（只填一半）不算继承——那是配置错误，交给平台报出来。
+    const isInherited = agentConfig !== undefined && isModelInherited(agentConfig)
+
+    let chain: RelayChain | undefined
+    if (agentConfig === undefined) {
+        chain = undefined
+
+    } else if (isInherited) {
+        // 父会话当前路由就是这次要冻结的主候选。读法与平台的
+        // `parentAgentOptionsForDelegation` 同源：`parent.session.requestHeader()?.config`。
+        const parentRoute = completeRouteOf((parent as ModelAgent | undefined)?.session?.requestHeader?.()?.config)
+        chain = chainWithInheritedHead(agentConfig, parentRoute)
+
+    } else {
+        chain = chainOf(agentConfig)
+    }
 
     // 有候选链、且中转层已注册 ⇒ 平台侧路由换成虚拟 provider（model = 代理 id）。
     // 候选的推进发生在本层内部，平台看见的身份必须**稳定不动**：平台禁止在一次请求里改
     // provider/model，换候选若做在平台侧就只能改写请求头，那条老路已被平台禁掉。
     // 没链、半配（主候选不完整）、或中转层没挂上时一律不改写，完全保持原行为。
-    const chain = agentConfig === undefined ? undefined : chainOf(agentConfig)
-    const useRelayRoute = chain !== undefined && chain.agentId !== '' && relayReady()
-    if (useRelayRoute) {
-        spec.agentOptions = {
-            provider: RELAY_PROVIDER,
-            model: chain.agentId,
-            ...model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort },
+    if (chain !== undefined && chain.agentId !== '' && relayReady()) {
+        if (isInherited) {
+            // 继承链**绝不**写 reasoningEffort：平台对「没声明档位却请求档位」是抛
+            // `UNSUPPORTED_REASONING_EFFORT`（每一步都拒）；而「改了路由又没显式给档位」时
+            // 平台会删掉继承来的 effort（正合需要）——档位由 relayStream 从冻结链的主候选注入。
+            spec.agentOptions = { provider: RELAY_PROVIDER, model: chain.agentId }
+            // 只有继承链要冻结：它的主候选只存在于派活那一刻。配置链子会话不冻结，仍每次
+            // 按配置现算（面板保存即生效是既有口径）。
+            plan.relayChain = chain
+
+        } else {
+            spec.agentOptions = {
+                provider: RELAY_PROVIDER,
+                model: chain.agentId,
+                ...model.reasoningEffort === undefined ? {} : { reasoningEffort: model.reasoningEffort },
+            }
         }
 
-        return spec
+        return plan
     }
 
     // provider 与 model 必须成对给：只配一半是配置错误，让平台的校验把它报出来，
@@ -366,7 +421,7 @@ function activationSpecFor(agentConfig: AgentConfig | undefined, label: string, 
         }
     }
 
-    return spec
+    return plan
 }
 
 /**
@@ -551,9 +606,10 @@ export function mountDelegation(ctx: Ctx, logger: Logger, settingsScope: Setting
             const subagents = ctx.get?.('subagents') as SubagentsService | undefined
             if (subagents?.startActivation === undefined) throw Error('子代理服务未就绪，暂时不能派活。')
 
-            // 预生成的会话 id 只有 local 后端认：没有 prepareContinuable 的传输层会直接抛
-            // UNSUPPORTED_CAPABILITY ⇒ 在派活前挡下，给人话。
-            if (subagents.getProvider?.(SPAWN_PROVIDER)?.prepareContinuable === undefined) {
+            // 预生成的会话 id 只有「可续接」的传输层认（rc.1 起是纯声明 `continuable: true`，不再是
+            // 方法）：没这一声明的传输层会直接抛 UNSUPPORTED_CAPABILITY ⇒ 在派活前挡下，给人话。
+            // 严格 `!== true` 而不是判空：声明的类型只有字面量 `true`，值域之外一律当不支持。
+            if (subagents.getProvider?.(SPAWN_PROVIDER)?.continuable !== true) {
                 throw Error(`子代理传输层「${SPAWN_PROVIDER}」没注册或不支持可续接子代理，派活无处可去。`)
             }
 
@@ -567,16 +623,19 @@ export function mountDelegation(ctx: Ctx, logger: Logger, settingsScope: Setting
                 // 逐个启动：启动本身很快，子代理一起来就自己跑，总耗时由最慢的那一个决定。
                 for (const [index, target] of targets.entries()) {
                     const label = target.description ?? agentDisplayName(target.agentConfig)
-                    const spec = activationSpecFor(target.agentConfig, label, callAgent, signal)
+                    const { spec, relayChain } = activationSpecFor(target.agentConfig, label, callAgent, signal)
                     // 阻塞批要结果还给这次调用（当场等）；不阻塞批要平台把结算通知逐条投给父模型。
                     spec.delivery = isBlockingBatch ? 'caller' : 'parent'
                     spec.prompt = [{ type: 'text', text: target.prompt }]
 
                     // 预生成会话 id ⇒ 映射在创建**之前**写好，零竞态：`startActivation` 采纳调用方
-                    // 指定的 `childId`（不支持的传输层已由上面那道守卫挡下）。
+                    // 指定的 `childId`（不支持的传输层已由上面那道守卫挡下）。冻结链同理——平台在
+                    // 启动的同一秒就会创建子会话并可能发请求，两条登记都必须先于 `startActivation`。
+                    // 只有继承链带 `relayChain`：配置链子会话不冻结，仍每次按配置现算（面板保存即生效）。
                     const childId = randomUUID()
                     spec.childId = childId
                     noteChildAgent(childId, target.agentId)
+                    if (relayChain !== undefined) noteChildRelayChain(childId, relayChain)
 
                     try {
                         records.push({ index, target, activation: await subagents.startActivation(spec) })

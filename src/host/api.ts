@@ -24,7 +24,8 @@ import { json, readJsonBody, validateMutationRequest, validateRequestOrigin } fr
 import { cachedObservations } from './cache.js'
 import { BUILTIN_PROMPT_VARIABLES, applyDefaultNames, findLoadConflict, validatePromptVariables } from './config.js'
 import { handleListEfforts, handleListModels } from './models.js'
-import { observedSessions, ownersFor, skillRowOf } from './observe.js'
+import { observedSessions, ownersFor, readToolFacts, skillRowOf } from './observe.js'
+import type { ToolFacts, ToolsService } from './observe.js'
 import { resolvePresetId } from './preset.js'
 import { handleCreatePreset, handleDeletePreset, handleListPresets, handleSetPresetPresentation } from './presets.js'
 import type { Ctx, Logger, SettingsScope, StudioConfig } from './types.js'
@@ -38,28 +39,13 @@ interface LiveSkillService {
 }
 
 /**
- * 官方工具服务（`/tools` 实时读工具面用）：`view(scope)` 的参数是 **scope key**——
- * 对 agent 而言 agent 对象本身就是 scope key（`apply.ts` 的 `view(agent)` 是先例）。
+ * `/tools` 端点的工具事实（四个键与面板的 `ToolObservation` 一致，键名与观察层 `ToolFacts`
+ * 同源——两条数据源必须同形，否则面板要分情况）。
  */
-interface LiveToolService {
-    view(scope: unknown): {
-        visible?: Map<string, unknown>
-        knownNames?: Iterable<string>
-        restrictableNames?: Iterable<string>
-    } | undefined
-    [key: string]: unknown
-}
-
-/** 一次工具面读数的名字三集合。 */
-interface ToolSurfaceNames {
+interface ToolFactsLive {
     visible: string[]
     known: string[]
     restrictable: string[]
-}
-
-/** `/tools` 端点的工具事实（五个键与面板的 `ToolObservation` 一致）。 */
-interface ToolFactsLive extends ToolSurfaceNames {
-    reachable: string[]
     owners: Record<string, string>
 }
 
@@ -286,63 +272,36 @@ function unionNames(groups: Array<string[] | undefined>): string[] {
 }
 
 /**
- * 读一个 scope 的工具面（名字三集合）。
- *
- * `view(scope)` 的参数是 scope key；同一次读里 `visible` 是 Map（名字 → 定义），
- * 取名字必须走 `keys()`。
- *
- * @param tools - 官方工具服务。
- * @param scope - 要读的 scope key（agent 对象，或预设 standing scope 的 key）。
- * @returns 三集合；读不到时 undefined。
- */
-function readToolNames(tools: LiveToolService, scope: unknown): ToolSurfaceNames | undefined {
-    try {
-        const view = tools.view(scope)
-        if (view?.visible === undefined) return undefined
-
-        return {
-            visible: [...view.visible.keys()],
-            known: view.knownNames === undefined ? [] : [...view.knownNames],
-            restrictable: view.restrictableNames === undefined ? [] : [...view.restrictableNames],
-        }
-
-    } catch {
-        // 该 scope 的视图读不出来（如 PTC 预设缺 ptcRuntime）：跳过这一个来源，不影响别的。
-        return undefined
-    }
-}
-
-/**
  * 实时读某个预设的工具面：与官方界面同路的两个视角（活 agent 优先，预设兜底）。
  *
  * **为什么能实时读。** 官方 `agentPresets.register()` **注册即激活**整棵预设树
  * （`dsh-agent-preset-registry/lib/index.js` 的 `activate`/`acquireScope`），
  * `acquireScope(id)` 于是能拿到该预设 standing scope 的 key；把这个 key 交给
- * `tools.view()`（`dsh-tools/lib/index.js`）读出来的就是该预设此刻的工具面——
+ * `tools.getAll()`（`dsh-tools/lib/index.js`）读出来的就是该预设此刻的工具面——
  * 不必等任何一个会话先跑起来。
  *
  * **① 活 agent 视角。** `agents.list()` 的每个 agent，先用 `resolvePresetId` 判它跑在
- * 哪个预设上（出生预设不可信，见 `preset.js`），是目标预设的就 `tools.view(agent)`——
- * 对 agent 而言 agent 对象本身就是 scope key（与 `apply.ts` 的 `view(agent)` 同源）。
+ * 哪个预设上（出生预设不可信，见 `preset.js`），是目标预设的就读它的根——对 agent 而言
+ * agent 对象本身就是 scope key（与 `apply.ts` 的 `getAll(agent)` 同源）。
  *
  * **② 预设视角。** `acquireScope(presetId)` 的语义是「解析**或建立**」，所以没有活
  * agent 时也能读（冷启动就是这个场景）。读失败跳过、不影响另一个视角：破损预设
  * （`agent-preset/invalid`）会让 `acquireScope` 抛，PTC 预设缺 `ptcRuntime` 会让
- * `view` 抛。租约必须在读完那份作用域**之后**再释放（提前释放会让 key 失效），
+ * `getAll` 抛。租约必须在读完那份作用域**之后**再释放（提前释放会让 key 失效），
  * 所以释放跟着读取目标一起走，见下面那个 `finally`。
  *
- * 两个视角的三集合**取并集**（保序去重）；`reachable` 记并集后的 `visible`——它的语义
- * 是「本插件收窄之前的平台面」，此时本插件的 `restrict()` 还没生效，两者同源。
- * `owners` 走观察层同一份归因表。一条路都读不到时返回 undefined（调用方回退缓存）。
+ * 每次读都走观察层的 `readToolFacts`（与装配期同一份口径：scope 根 ∪ 未作用域根 ∪ 注册
+ * 记账），两个视角的结果**取并集**（保序去重）。`owners` 走观察层同一份归因表。
+ * 一条路都读不到时返回 undefined（调用方回退缓存）。
  *
  * @param deps - `{ getTools, getPresets, getAgents, getOwnerOf }`。
  * @param presetId - 要读的预设 id。
  * @param ctx - 插件所在的 context（`resolvePresetId` 要查 `agentPresets`）。
- * @returns 五个键的工具事实；两个视角都读不到时 undefined。
+ * @returns 四个键的工具事实；两个视角都读不到时 undefined。
  */
 async function collectLiveTools(deps: ApiDeps, presetId: string, ctx: Ctx): Promise<ToolFactsLive | undefined> {
-    const tools = deps.getTools?.() as LiveToolService | undefined
-    if (typeof tools?.view !== 'function') return undefined
+    const tools = deps.getTools?.() as ToolsService | undefined
+    if (typeof tools?.getAll !== 'function') return undefined
 
     const presets = deps.getPresets?.() as {
         acquireScope?: (id?: string) => Promise<({ key?: unknown } & AsyncDisposable) | undefined>
@@ -381,12 +340,12 @@ async function collectLiveTools(deps: ApiDeps, presetId: string, ctx: Ctx): Prom
         }
     }
 
-    const 读数组: ToolSurfaceNames[] = []
+    const 读数组: ToolFacts[] = []
 
     for (const 目标 of 读取目标组) {
         try {
-            const names = readToolNames(tools, 目标.scope)
-            if (names !== undefined) 读数组.push(names)
+            const facts = readToolFacts(tools, 目标.scope, deps.getOwnerOf)
+            if (facts !== undefined) 读数组.push(facts)
 
         } finally {
             // 作用域租约读完即还：租约活着，那份 revision 就不回收。
@@ -397,14 +356,13 @@ async function collectLiveTools(deps: ApiDeps, presetId: string, ctx: Ctx): Prom
     if (读数组.length === 0) return undefined
 
     const visible = unionNames(读数组.map((读数) => 读数.visible))
-    const known = unionNames(读数组.map((读数) => 读数.known))
-    const restrictable = unionNames(读数组.map((读数) => 读数.restrictable))
+    const known = unionNames(读数组.map((读数) => 读数.known ?? []))
+    const restrictable = unionNames(读数组.map((读数) => 读数.restrictable ?? []))
 
     return {
         visible,
         known,
         restrictable,
-        reachable: visible,
         owners: ownersFor(unionNames([visible, known, restrictable]), deps.getOwnerOf) ?? {},
     }
 }
@@ -458,10 +416,10 @@ async function handleListSkills(res: ServerResponse, deps: ApiDeps): Promise<voi
  *
  * 实时读数由 `collectLiveTools` 给（预设注册即激活，不必先对话一次）。读不到的那些
  * 情况——工具服务缺席、预设破损、挂载超时——退回装配期留在盘上的那份；连缓存都没有时
- * 给出五个空集合：面板照常打开、候选区就是空的，不是白屏也不是 500。
+ * 给出四个空集合：面板照常打开、候选区就是空的，不是白屏也不是 500。
  *
- * 响应永远带五个键（`visible` / `known` / `restrictable` / `reachable` / `owners`），
- * 面板不用分情况。
+ * 响应永远带四个键（`visible` / `known` / `restrictable` / `owners`），面板不用分情况。
+ * `reachable`（「本插件收窄之前那一面」）已删除：平台不再公有暴露它，旧值恒等于 `visible`。
  *
  * @param res - Node 的响应对象。
  * @param presetId - 查询串里的预设 id（调用方已确认非空）。
@@ -489,7 +447,6 @@ async function handleListTools(
             visible: cached?.visible ?? [],
             known: cached?.known ?? [],
             restrictable: cached?.restrictable ?? [],
-            reachable: cached?.reachable ?? [],
             owners: cached?.owners ?? {},
         },
     })

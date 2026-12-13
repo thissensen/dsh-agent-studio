@@ -9,7 +9,7 @@
  */
 import * as React from 'react'
 import type { CSSProperties, ReactElement } from 'react'
-import { Checkbox, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Checkbox, Modal, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { STYLE, TREE_INDENT } from '../styles'
 import type { Translate } from '../locales'
 import { useT } from './panel-translate'

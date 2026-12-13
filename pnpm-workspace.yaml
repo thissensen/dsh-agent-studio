@@ -14,3 +14,15 @@ autoInstallPeers: false
 # 直接失败——本机因全局配置放行而看不出来（2026-09-19 实测：假全局环境可复现）。
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/dsh-agent-preset-registry@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-app-boot@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-atomic-write@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-native-command@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-official-bundles@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-package-manifest@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-scope@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-tools@0.3.0-rc.1'
+  - '@deepseek-ai/dsh-util-values@0.3.0-rc.1'

@@ -8,8 +8,8 @@
  * 判定与数据构造都在这里定形，宿主层只负责把结果交给 `session.append`。
  *
  * **为什么是纯函数。** 这里不 import 任何 `@deepseek-ai/*` 包、不做 IO、不注册监听、不留状态：
- * 链从配置现算，会话状态由调用方持有并回传。这样「这次失败该重试、该换候选，还是该让位」
- * 可以脱离平台的挂钩顺序单独推演。
+ * 链从配置现算（继承链的主候选由调用方在派活那一刻读出来传进来），会话状态由调用方持有并
+ * 回传。这样「这次失败该重试、该换候选，还是该让位」可以脱离平台的挂钩顺序单独推演。
  *
  * @module dsh-agent-studio/relay-state
  */
@@ -21,8 +21,21 @@ import type { AgentConfig, ModelConfig } from './types.js'
 /** 中转层对外统一自称的 provider；候选真身藏在 `policyKey` 里（见 `policyKeyOf`）。 */
 export const RELAY_PROVIDER = 'studio-relay'
 
-/** 平台默认的可重试错误码（dsh-llm 的 `DEFAULT_RETRYABLE_CODES`；策略缺席时的兜底）。 */
-export const DEFAULT_RETRYABLE_CODES: readonly string[] = ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT']
+/**
+ * 平台默认的可重试错误码：rc.1 的 `DEFAULT_RETRYABLE_CODES` 六码，顺序照抄
+ * （`dsh-llm/src/retry-policy.ts:19-26`）。策略缺席时的兜底。
+ *
+ * 不能少 `INVALID_TOOL_ARGUMENTS`（`dsh-llm/src/error.ts:50`）：模型吐坏参数那次失败平台
+ * 自己是原地重试的，漏掉它等于把「换候选」提前触发。
+ */
+export const DEFAULT_RETRYABLE_CODES: readonly string[] = [
+    'EMPTY_RESPONSE',
+    'INVALID_TOOL_ARGUMENTS',
+    'RATE_LIMIT',
+    'SERVER',
+    'TIMEOUT',
+    'TRANSPORT',
+]
 
 /**
  * 重试退避：与平台默认策略同参（500ms 起、指数翻倍、上限 10s、±10% 抖动）。
@@ -38,7 +51,7 @@ export const BACKOFF = { initialDelayMs: 500, maxDelayMs: 10_000, jitterRatio: 0
  */
 const FALLBACK_MAX_RETRIES = 5
 
-/** `chainOf` 关心的配置键（取自 `AgentConfig`，不在这里重抄一遍配置类型）。 */
+/** 候选链与名册关心的配置键（取自 `AgentConfig`，不在这里重抄一遍配置类型）。 */
 type AgentRouteFields = Pick<AgentConfig, 'id' | 'name' | 'model' | 'fallbacks' | 'maxRetries'>
 
 /** 一个完整候选路由：provider 与 model 都非空。 */
@@ -91,24 +104,61 @@ export function completeRouteOf(value: unknown): CompleteRoute | undefined {
 }
 
 /**
+ * 一条配置里的备用候选：完整（provider / model 都非空）、按配置顺序、彼此去重、滤掉自指。
+ *
+ * 名册的「备用 N」与继承链的后续候选都从这里取——去重与滤自指的规则只留这一份实现。
+ *
+ * @param agent - 该代理的配置。
+ * @returns 能进链的备用候选（可能为空）。
+ */
+export function fallbacksOf(agent: AgentRouteFields): CompleteRoute[] {
+    const routes: CompleteRoute[] = []
+    const seen = new Set<string>()
+    for (const row of agent.fallbacks ?? []) {
+        const route = completeRouteOf(row)
+        if (route === undefined) continue
+
+        // 中转层不能当中转层的后端：转发回自己 = 无限递归。
+        if (route.provider === RELAY_PROVIDER) continue
+
+        const label = routeLabelOf(route)
+        if (seen.has(label)) continue
+
+        seen.add(label)
+        routes.push(route)
+    }
+
+    return routes
+}
+
+/**
+ * 这个代理的主模型是否留空（= 继承本会话）：`provider` 与 `model` 都没填。
+ *
+ * 只填一半不算继承——那是配置错误，交给平台报出来（猜另一半等于悄悄换了模型）。
+ *
+ * @param agent - 该代理的配置；配置读不到时按「继承」处理（与 `model: {}` 同义）。
+ */
+export function isModelInherited(agent: AgentRouteFields | undefined): boolean {
+    const model = agent?.model
+    return model?.provider === undefined && model?.model === undefined
+}
+
+/**
  * 组装一条候选链：主候选打头，备用按配置顺序跟上，`provider/model` 相同的不重复进链。
  *
  * 没有完整主候选、或者去重后没有第二个候选 ⇒ 返回 undefined。这是「该代理不走中转」的
  * 唯一表达，调用方据此决定不接管（行为与平台默认一致）。
  *
  * @param agent - 该代理的配置。
+ * @param head - 主候选：配置链取完整的 `agent.model`，继承链取派活那一刻的父会话路由。
  * @returns 候选链；不接管时 undefined。
  */
-export function chainOf(agent: AgentRouteFields): RelayChain | undefined {
-    const head = completeRouteOf(agent.model)
+function buildChainOf(agent: AgentRouteFields, head: CompleteRoute | undefined): RelayChain | undefined {
     if (head === undefined) return undefined
 
     const routes: CompleteRoute[] = [head]
     const seen = new Set<string>([routeLabelOf(head)])
-    for (const row of agent.fallbacks ?? []) {
-        const route = completeRouteOf(row)
-        if (route === undefined) continue
-
+    for (const route of fallbacksOf(agent)) {
         const label = routeLabelOf(route)
         if (seen.has(label)) continue
 
@@ -127,6 +177,35 @@ export function chainOf(agent: AgentRouteFields): RelayChain | undefined {
     const name = typeof agent.name === 'string' && agent.name !== '' ? agent.name : agentId
 
     return { agentId, name, routes: relayRoutes, maxRetries: agent.maxRetries ?? FALLBACK_MAX_RETRIES }
+}
+
+/**
+ * 配置链：主候选 = 配置里完整的 `agent.model`，其后接配置里的备用。
+ *
+ * @param agent - 该代理的配置。
+ * @returns 候选链；不接管时 undefined。
+ */
+export function chainOf(agent: AgentRouteFields): RelayChain | undefined {
+    return buildChainOf(agent, completeRouteOf(agent.model))
+}
+
+/**
+ * 继承链：主候选 = 派活那一刻父会话当前的路由，其后接配置里的备用。
+ *
+ * 三条判据（顺序不可换）：① 读不到父路由 ⇒ 不猜，没有链（子会话退回平台自己的继承语义）；
+ * ② 父路由本身就是中转层 ⇒ 不注册链——子会话由平台按继承语义直接拿到父的
+ * `studio-relay/<父代理 id>`，请求会命中原配置链，再注册一条等于把父那条链拆成两条；
+ * ③ 其余按 `buildChainOf` 的同一套去重 / 滤自指 / 不足两条判据。
+ *
+ * @param agent - 该代理的配置（主模型留空的那种）。
+ * @param inherited - 父会话当前的路由（`completeRouteOf()` 校验过的那份）。
+ * @returns 候选链；不接管时 undefined。
+ */
+export function chainWithInheritedHead(agent: AgentRouteFields, inherited: CompleteRoute | undefined): RelayChain | undefined {
+    if (inherited === undefined) return undefined
+    if (inherited.provider === RELAY_PROVIDER) return undefined
+
+    return buildChainOf(agent, inherited)
 }
 
 /**
@@ -214,7 +293,7 @@ export function decideFailure(input: DecideFailureInput): RelayDecision {
     if (input.code === 'CONTEXT_WINDOW_EXCEEDED') return { kind: 'yield', reason: 'overflow' }
 
     const current = routeAt(chain, state.candidateIndex)
-    // 平台策略本身不允许空码表，空数组只可能是脏数据：与 `retryableCodesOf` 同口径退回默认五码。
+    // 平台策略本身不允许空码表，空数组只可能是脏数据：与 `retryableCodesOf` 同口径退回默认六码。
     const codes = input.retryableCodes !== undefined && input.retryableCodes.length > 0
         ? input.retryableCodes
         : DEFAULT_RETRYABLE_CODES

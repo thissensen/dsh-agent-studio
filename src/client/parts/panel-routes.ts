@@ -6,7 +6,7 @@
 import * as React from 'react'
 import type { CSSProperties } from 'react'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
-import { Button, Menu } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Menu } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { FAINT_LINE, ROW_SPACER, ROW_TAIL, STYLE } from '../styles'
 import { useT } from './panel-translate'
 import type { EffortState, FallbackListProps, RouteRowsProps } from './panel-types'

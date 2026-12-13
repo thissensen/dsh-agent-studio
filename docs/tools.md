@@ -51,7 +51,7 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 - `subagent` 只有一种启动语义：每次委派都**立即返回子代理 id**，结果由运行时投递给父模型，不阻塞当前轮次；能不能中途引导或事后追问，取决于后端能力（能续接的用 `send_message`，不能的只在完成通知里给最终答复）。
 - `workflow` 用在**用户明确要求工作流或大型多 agent 编排**时；父轮次会等所有委派结束，取消或异常返回错误，而不是部分成功。
 - 三者的分工：普通长期工作用 `goal`，有界委派用 `subagent` 或 `workflow`，Ralph 式迭代只在用户明确要求时用。
-- 本插件提供替代路径：`studio_list_subagents` 列出该 agent 名下的子代理，`studio_delegate` 按代理 id 派活——**只有走它，子代理那套独立配置（提示词 / 工具 / 技能 / 模型）才认得出身份、才生效**。官方 `subagent` 没有特殊待遇（工具集里留着它就在），但它派出的子代理没有角色登记，只能按该预设绑定的主代理那套面走。
+- 本插件提供替代路径：`studio_list_subagents` 列出该 agent 名下的子代理，`studio_delegate` 按代理 id 派活——**只有走它，子代理那套独立配置（提示词 / 工具 / 技能 / 模型）才认得出身份、才生效**。官方 `subagent` **没有豁免**：工具集里写了才有（没写时原生档看得见、调不动，PTC 档看不见）；就算写了，它派出的子代理没有角色登记，只能按该预设绑定的主代理那套面走。
 - **`studio_delegate` 只有一种入口：`tasks` 数组。** 每项 `{ agent, prompt, description? }`，派一个也写成一项数组（插件不设条数上限）。`agent` / `prompt` 这两个单发参数与 `run_in_background` 参数**都已删除**——要不要等不看参数，只看目标代理自己的**后台模式**档。
 - **整批阻不阻塞是 OR 判定**：一项「阻塞」就整批阻塞。不阻塞的那几项会被同批连坐——这是有意的取舍：一次工具调用只能交回一次结果。
 - **返回形状只剩两种，看 `kind`**：
@@ -132,11 +132,11 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 | --- | --- | --- |
 | `cordis_inspect_list` `cordis_inspect_query` `cordis_inspect_self` | `dsh-tool-cordis` | 查看实时 Cordis 运行时 |
 | `cordis_define` `cordis_run` `cordis_stop` `cordis_undefine` | 同上 | 创建、运行、停止、更新或移除临时动态包 |
-| `run_code` | `dsh-tool-executor-ptc` | 针对可用工具执行 TypeScript 程序（PTC 的唯一入口工具；不注册进工具表，这个工具名由 PTC 执行器保留） |
+| `run_code` | `dsh-tool-registry-ptc` | 针对可用工具执行 TypeScript 程序（PTC 的唯一入口工具；不注册进工具表，这个工具名由 PTC 根注册表保留） |
 
 定义只存在于进程内存中，DSH 重启即消失；这个过程不写仓库文件、不安装依赖，也不改 `cordis.yml`。
 
-- `run_code` 是 PTC 档的唯一入口工具：预设挂了 PTC 执行器行时，模型能直接调的就只有它，其余工具都得写在程序里（声明见 `tools:sdk` 段）。
+- `run_code` 是 PTC 档的唯一入口工具：预设挂了 PTC 的根注册表行时，模型能直接调的就只有它，其余工具都得写在程序里（声明见 `tools:sdk` 段）。
 
 ## 会话与平台管理
 
@@ -151,22 +151,22 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 
 ## 策略：不注册工具，但决定工具怎么表现
 
-这一组包决定「工具怎么呈现给模型」，呈现方式的落点是**预设里挂哪一条工具执行器行**：平台每个 scope 只许一条执行器（`Only one tool executor may be registered in each scope`），选取时沿 scope 链就近赢，root 那份就是部署默认。
+这一组包决定「工具怎么呈现给模型」，呈现方式的落点是**预设里挂哪一条根注册表行**：平台每个 scope 只许一条根注册表（`setRoot` 抛出 `Only one tool host registry may be set in each scope`），选取时沿 scope 链就近赢，root 那份就是部署默认。写进预设 YAML 时那条行是 `{ id: tool-registry-native, name: '@deepseek-ai/dsh-tool-registry-native' }`，PTC 那份把两处都换成 `-ptc`。
 
 | 包 | 作用 |
 | --- | --- |
-| `dsh-tool-executor-native` | 原生呈现：工具声明直接进 `request.tools` |
-| `dsh-tool-executor-ptc` | PTC 呈现：注册 `run_code` 这一件入口工具，工具目录渲染成 `tools:sdk` 段的 TypeScript 声明 |
-| `dsh-agent-tool-presentation` | 已弃用：按 `config.mode` 挂上面两个执行器之一，效果与新写法相同 |
+| `dsh-tool-registry-native` | 原生呈现：工具声明直接进 `request.tools` |
+| `dsh-tool-registry-ptc` | PTC 呈现：注册 `run_code` 这一件入口工具，工具目录渲染成 `tools:sdk` 段的 TypeScript 声明 |
+| `dsh-agent-tool-presentation` | 旧写法：按 `config.mode` 挂上面两个根注册表之一，效果与新写法同档 |
 | `dsh-tool-call-timeout-policy` | 给配合取消的工具调用设协作式时间上限，超时映射成清晰的模型错误 |
 | `dsh-compaction-tool-result-pruner` | 工具结果过大时先裁进预算，再交给会话压缩器 |
 | `dsh-compaction-image-offload` | 图像超出路由预算时，用占位符替换最旧的图片并重试 |
 
 - **同一份工具集，两档看到的形状不一样**：PTC 下模型只直接调 `run_code`，其余工具的声明在 `tools:sdk` 段里；原生下声明直接进 `request.tools`，模型直接调。
-- **本插件只在用户点档时改写这一行**：收集预设的呈现方式、写档位时读改它；两个执行器包不在 `peerDependencies` 里——插件从不 import 它们。
+- **本插件只在用户点档时改写这一行**：收集预设的呈现方式、写档位时读改它（读认新名与旧名，写一律写新名）；两个根注册表包不在 `peerDependencies` 里——插件从不 import 它们。
 
 ## 配工具集时怎么用这份清单
 
-- 本插件的工具集**按名字收窄**：上面每个工具名都可以是成员；清单之外的工具（其它插件、MCP 的 `mcp__…` 工具）同样能进工具集。
+- 本插件的工具集**按名字收窄**：上面每个工具名都可以是成员；清单之外的工具（其它插件、MCP 的 `mcp__…` 工具）同样能进工具集。收窄的判据是「候选全集 − 工具集并集 − 豁免名」，而**豁免名只有 `run_code` 与 `structured_output` 两个机制工具**（判据：用户勾得到吗，勾不到的才豁免，理由见「功能详解 → 工具集」）——上面表里的派活 / 团队工具（`subagent` / `send_message` / `list_agents` 这一族）跟别的工具一样，写了才给；**本插件自己的 `studio_delegate` / `studio_list_subagents` 也不在豁免里**。
 - 一个工具集都不装 = 一个工具都不给；装了就只看勾的。
 - **`bash` / `pwsh` 是个例外**：只要 shell 可见，命令里跑什么就由模型决定，工具面收窄管不到它内部。要让收窄真正成立，就得在「给不给 shell」这一层做决定。

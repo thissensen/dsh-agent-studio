@@ -5,7 +5,7 @@
  */
 import * as React from 'react'
 import type { ChangeEvent } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { PlatformTranslate } from '../locales'
 import { createTranslate } from '../locales'
 // 样式全在 `../styles/`（按功能分文件、共用原子在 `basis`）。

@@ -240,8 +240,13 @@ export interface SessionsService {
 export interface SessionLike {
     id: string
     append(type: string, data: unknown, opts?: { surfaceOp?: 'append' | 'replace' }): unknown
-    /** 已落盘的请求头；`config` 是这次请求实际走的 provider/model。 */
-    requestHeader?(): { config?: { provider?: string; model?: string } } | undefined
+    /**
+     * 已落盘的请求头；`config` 是这次请求实际走的 provider/model（`reasoningEffort` 可空）。
+     *
+     * 形状只声明这一处：派活层要用它读出「父会话当前的路由」（继承本会话的主候选），
+     * 中转层要用它判断这次请求是不是还走中转（平台 `request/header` 的实际路由，坑 74）。
+     */
+    requestHeader?(): { config?: { provider?: string; model?: string; reasoningEffort?: string } } | undefined
 }
 
 /**

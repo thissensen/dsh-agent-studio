@@ -36,7 +36,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       # 文档站只依赖 devDependencies（VitePress 等），不需要宿主的 @deepseek-ai/* 包

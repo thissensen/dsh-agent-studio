@@ -7,7 +7,7 @@
  */
 import * as React from 'react'
 import type { CSSProperties, ChangeEvent } from 'react'
-import { Button, Input, Menu, Modal, Pill, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Menu, Modal, Pill, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { MenuEntry } from '@deepseek-ai/dsh-client-ui-primitives'
 import { NAV_HEIGHT_RESERVE, ROW_SPACER, SAVE_BAR_CLEAN, SAVE_BAR_DIRTY, STYLE } from '../styles'
 import { useT } from './panel-translate'

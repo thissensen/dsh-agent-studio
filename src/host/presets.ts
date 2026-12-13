@@ -29,7 +29,7 @@ import { readPresentation, writePresentation } from './preset-presentation.js'
 import type { PresentationFacts, PresetPresentation } from './preset-presentation.js'
 import type { PresetRegistry } from './preset-registry.js'
 import { parsePlugins, stringifyPlugins } from './preset-yaml.js'
-import type { PresetBinding, PresetDefinitionConfig, PresetPluginRow, SettingsScope, StudioConfig } from './types.js'
+import type { Logger, PresetBinding, PresetDefinitionConfig, PresetPluginRow, SettingsScope, StudioConfig } from './types.js'
 
 /** 预设端点的依赖。 */
 interface PresetDeps {
@@ -100,7 +100,11 @@ interface PresetRow {
     snapshotFixed: boolean
     /** 当前工具呈现方式；读不出来或畸形时一律 `inherit`（原因见 `presentationProblem`）。 */
     presentation: PresetPresentation
-    /** 命中的是旧写法（`dsh-agent-tool-presentation` + `mode`）——点任意档会给它换成新写法。 */
+    /**
+     * 命中的是旧写法——点任意档会给它换成新写法。
+     * 三种来源：`dsh-agent-tool-presentation` + `mode`、`dsh-tool-executor-*` 行、以及
+     * 启动迁移尚未覆盖到的旧行。
+     */
     presentationLegacy: boolean
     /** 这份构成让不让插件改呈现方式；**与 `writable`（归属判据）是两个维度**。 */
     presentationEditable: boolean
@@ -590,4 +594,92 @@ export async function handleSetPresetPresentation(req: IncomingMessage, res: Ser
     }
 
     json(res, 200, { ok: true, id: presetId, presentation: 档位, changed: true })
+}
+
+/** 启动迁移要的依赖：配置作用域 + 预设注册表 + logger。 */
+interface MigrateDeps {
+    scope: SettingsScope
+    registry: PresetRegistry
+    logger: Logger
+}
+
+/**
+ * 启动迁移：把**本插件自己写出的**自建预设里的旧呈现行改写成新名（rc.1）。
+ *
+ * **只认 `createdPresets`**：那是本插件写下的全部预设定义（`types.ts:120-126`）；用户手写的
+ * 旧行不在里面，也就不在迁移范围内（跳过，不报错）。
+ *
+ * 次序有讲究，两条边界都要守住：
+ *  1. 先逐个 `reregister`（先注销再注册）—— 注册失败就当场抛出，**配置一个字节都没写**，
+ *     旧行原样留着、启动照常继续；
+ *  2. 全部注册成功之后**只写一次**配置。写失败时内存里是新注册、配置仍是旧 YAML，
+ *     下一次 `sync()` 会按配置把旧定义补回来（与 `replace()` 的失败处置同路），不阻塞启动。
+ *
+ * 一份都没改动时什么都不做：不刷配置版本、不重注册。
+ *
+ * `writePresentation()` 自己会做「写后回读自校验」，这里不再校验一遍。
+ *
+ * @param deps - `{ scope, registry, logger }`。
+ * @returns 实际改写的预设 id（无改动时为空数组）。
+ */
+export async function migrateCreatedPresets(deps: MigrateDeps): Promise<string[]> {
+    const 定义组 = deps.scope.get()?.createdPresets ?? []
+    const 新定义组: PresetDefinitionConfig[] = []
+    const 变更组: PresetDefinitionConfig[] = []
+
+    for (const 定义 of 定义组) {
+        if (typeof 定义?.id !== 'string' || typeof 定义.presetYaml !== 'string') {
+            新定义组.push(定义)
+            continue
+        }
+
+        let 行组: PresetPluginRow[]
+        try {
+            行组 = parsePlugins(定义.presetYaml, `自建预设「${定义.id}」`)
+
+        } catch (err) {
+            // 读不懂就原样留着：迁移不该因为一份坏文本把用户的预设改坏。
+            deps.logger.warn?.(`[agent-studio] 预设「${定义.id}」的构成声明读不出来，跳过迁移：${reasonOf(err)}`)
+            新定义组.push(定义)
+            continue
+        }
+
+        const 事实 = readPresentation(行组)
+        if (!事实.legacy || !事实.editable) {
+            新定义组.push(定义)
+            continue
+        }
+
+        const 新定义: PresetDefinitionConfig = {
+            ...定义,
+            presetYaml: stringifyPlugins(writePresentation(行组, 事实.presentation).行组),
+        }
+        新定义组.push(新定义)
+        变更组.push(新定义)
+    }
+
+    if (变更组.length === 0) return []
+
+    await deps.registry.reregister(变更组)
+
+    try {
+        await deps.scope.update({ createdPresets: 新定义组 })
+
+    } catch (err) {
+        // 配置没写成 ⇒ 内存里是新注册、盘上仍是旧 YAML。补一次 sync() 把两边拉回一致
+        // （与 `replace()` 的失败处置同路）；不整体回滚 —— 那要留旧定义快照，成本更高、
+        // 收益只有一次日志准确性。
+        try {
+            await deps.registry.sync()
+
+        } catch {
+            // sync 自己再失败也只能吞掉：调用方要知道的是原始那条写入错误。
+        }
+
+        throw err
+    }
+
+    deps.logger.info?.(`[agent-studio] 已把 ${变更组.length} 份自建预设的旧呈现行改写成新名：${变更组.map((定义) => 定义.id).join('|')}`)
+
+    return 变更组.map((定义) => 定义.id as string)
 }

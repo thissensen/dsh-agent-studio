@@ -60,8 +60,19 @@ export interface PresetRegistry {
     /**
      * 换掉一份已注册自建预设的定义（改档）：先注销再注册，最后改配置。
      * 办不成时抛，由端点回 4xx——失败的注册由 `sync()` 按配置复原。
+     *
+     * **与 `reregister` 的分工**：这里管**一次**改档、自己写配置；那里只管换内存注册、
+     * 不碰配置，供启动迁移一次性批量改写（见 `reregister` 注释）。
      */
     replace(definition: PresetDefinitionConfig, update: (patch: unknown) => Promise<void>): Promise<void>
+    /**
+     * 把这几份定义的内存注册换成新的（**不写配置**）：逐个先注销旧注册、再按新定义注册。
+     *
+     * 调用方（启动迁移）自己一次性写完配置 —— 这样「注册失败 ⇒ 配置一个字节都没动」与
+     * 「只写一次配置、不会被后一次读到的旧数组覆盖」两条同时成立。办不成时抛，
+     * 由调用方决定是保留旧行还是 warn。
+     */
+    reregister(definitions: readonly PresetDefinitionConfig[]): Promise<void>
     /** 注销一份自建预设并把它从配置里摘掉（删除）。办不成时抛，由端点回 4xx。 */
     remove(presetId: string, update: (patch: unknown) => Promise<void>): Promise<void>
 }
@@ -85,6 +96,16 @@ function reasonOf(err: unknown): string {
 export function createPresetRegistry(service: () => unknown, deps: PresetRegistryDeps): PresetRegistry {
     /** 已注册的注销器，按预设 id 索引。 */
     const 注销器组 = new Map<string, () => Promise<void>>()
+
+    /**
+     * `sync()` 的串行链。
+     *
+     * 启动时有三条路会叫它：启动重放、启动迁移之后那次、以及 `settings/document-updated`。
+     * 注册是异步的（`register()` 要真的把预设树挂起来），两次并发的 sync 会各自看到
+     * 「配置里有、内存里没有」而把同一份预设注册两遍 —— 平台对重复 id 直接抛
+     * `Duplicate agent preset`，注销器组还会丢掉一份。串起来之后，后一轮看到的是前一轮的结果。
+     */
+    let 同步链: Promise<void> = Promise.resolve()
 
     /** 给注册调用套一层超时（平台卡住时不能把 HTTP 端点一起拖死）。 */
     async function 限时注册(定义: { id: string; plugins: PresetPluginRow[]; name?: string; description?: string }): Promise<PresetDeregister> {
@@ -122,7 +143,17 @@ export function createPresetRegistry(service: () => unknown, deps: PresetRegistr
         注销器组.set(预设id, 注销)
     }
 
-    async function sync(): Promise<void> {
+    function sync(): Promise<void> {
+        // 上一轮的失败不该毒化这条链：`执行同步` 里逐条 catch 了注销/注册错误，能冒上来的
+        // 只有读配置那一步（平台的 volatile 引用取值），一次抛错就会让之后每次 sync 都沿用它、
+        // 再也不注册 —— 两种结局（抛给别人 / 悄悄不注册）都不该发生。
+        const 本轮 = 同步链.then(执行同步, 执行同步)
+        同步链 = 本轮.catch(() => undefined)
+
+        return 本轮
+    }
+
+    async function 执行同步(): Promise<void> {
         const 配置组 = deps.getConfig()?.createdPresets ?? []
         const 想要 = new Set(配置组.filter((定义) => isRegisterable(定义?.id, 定义)).map((定义) => 定义.id as string))
 
@@ -161,6 +192,28 @@ export function createPresetRegistry(service: () => unknown, deps: PresetRegistr
 
     return {
         sync,
+
+        async reregister(定义组) {
+            for (const 定义 of 定义组) {
+                const 预设id = 定义.id
+                if (typeof 预设id !== 'string' || 预设id === '') throw new Error('预设 id 不能为空')
+
+                const 旧注销 = 注销器组.get(预设id)
+                注销器组.delete(预设id)
+
+                if (旧注销 !== undefined) {
+                    try {
+                        // 平台对同 id 直接抛 `Duplicate agent preset`，所以必须先注销再注册。
+                        await 旧注销()
+
+                    } catch (err) {
+                        deps.logger.warn?.(`[agent-studio] 预设「${预设id}」注销失败（接着重注册）：${reasonOf(err)}`)
+                    }
+                }
+
+                await 注册一份(定义, 预设id)
+            }
+        },
 
         async create(定义, update) {
             const 预设id = 定义.id

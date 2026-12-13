@@ -21,7 +21,7 @@
 
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 
-import type { StudioConfig } from './types.js'
+import type { SessionLike, StudioConfig } from './types.js'
 
 import { agentById } from './config.js'
 
@@ -42,11 +42,9 @@ export interface SubagentResult {
     output?: JsonValue[]
 }
 
-/** 模型侧 agent 的最小形状（本插件只用到 `session.id` 与 `ctx`）。 */
+/** 模型侧 agent 的最小形状（本插件只用到 `session` 的 id 与请求头，以及 `ctx`）。 */
 export interface ModelAgent {
-    session?: {
-        id?: string
-    }
+    session?: Pick<SessionLike, 'id' | 'requestHeader'>
     ctx?: unknown
 }
 

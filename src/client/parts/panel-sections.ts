@@ -13,7 +13,7 @@ import {
     Input,
     Modal,
     Tag,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CopyKey, Translate } from '../locales'
 import { STYLE, ROW_SPACER, ROW_TAIL } from '../styles'
 import { useT } from './panel-translate'
@@ -48,7 +48,7 @@ const SECTION_GROUP_RULES: { titleKey: CopyKey; test: (name: string) => boolean 
 ]
 
 /**
- * PTC 模式专属的两个段——它们由预设挂的 PTC 执行器（`@deepseek-ai/dsh-tool-executor-ptc`）注册，
+ * PTC 模式专属的两个段——它们由预设挂的 PTC 根注册表（`@deepseek-ai/dsh-tool-registry-ptc`）注册，
  * 正文**随每次装配动态生成**（写死在提示词集里反而会过期）：
  *
  *  - `tools:ptc-only`：声明「只能用 run_code 调用工具」这条规则；
@@ -310,8 +310,8 @@ export function SectionEditor(props: SectionEditorProps) {
         // 再去掉「不在平台清单里」（那类提示挪到展开区里说，行上不挂噪音）。
         const 不在平台清单 = platformNames.indexOf(section.name) < 0
         const ptcNoteKey = PTC_SECTION_NOTE_KEYS[section.name]
-        // 必备段（PTC 那两条）：勾选与「移除」锁死，**上移 / 下移照旧可用**——
-        // 锁的是「在不在清单里」，顺序由用户定（见 PTC_REQUIRED_SECTIONS）。
+        // 必备段（PTC 那两条）：勾选与「移除」锁死，位次也归平台的段序表（见下方
+        // `位次由平台定`），所以上下箭头一样禁用（见 PTC_REQUIRED_SECTIONS）。
         const isRequired = PTC_REQUIRED_SECTIONS.includes(section.name)
         const positionText = isRequired === true
             ? t('section.ptcRequiredShort')
@@ -319,8 +319,10 @@ export function SectionEditor(props: SectionEditorProps) {
         // 徽章的悬停说明：必备段给整句（行上只有「PTC专属」四个字）。
         const positionTitle = isRequired === true ? t('section.ptcRequired') : undefined
 
-        const isTop = index === 0
-        const isBottom = index === sections.length - 1
+        // 平台段的位次由平台的段序表定（自建段只是插在它旁边），拖动它不生效 ⇒ 两个箭头都禁用。
+        const 位次由平台定 = 不在平台清单 === false || isRequired === true
+        const isTop = 位次由平台定 || index === 0
+        const isBottom = 位次由平台定 || index === sections.length - 1
 
         // 行的排布：**左 = 勾选框 + 文本（可缩），右 = 徽章 / 箭头 / 按钮（永不压缩）**，
         // 中间一个弹簧把右侧推到行尾。窄容器里先缩文本，不缩控件——名称一长就把

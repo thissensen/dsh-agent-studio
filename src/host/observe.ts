@@ -17,9 +17,10 @@
  *     注意段已**求值**（`text` 函数已被 `assemble()` 调用过），且 `order` 字段已被丢弃，
  *     只剩数组顺序——这正是平台原顺序。
  *
- *  2. `ctx.tools.view(scope)` —— 该 agent 实际可见的工具集合。这是视图层，
- *     `tools:sdk` 的成员表也由它派生（见 docs/platform-capabilities.md §3）。
- *     它只是装配期的一份**副本**：工具候选的权威来源是 `/tools` 实时端点（预设注册即
+ *  2. `ctx.tools.getAll(scope)` —— 该 agent 所选工具根上的条目名。0.3 起这是唯一一份公有的
+ *     工具名读法（旧的 `view()` 不存在了）。它只是装配期的一份**副本**：`getAll` 只列「某个
+ *     根」的条目（PTC 根只有 `run_code` 一条），所以候选全集要再并上未作用域根与注册记账
+ *     （见 `readToolNameUniverse`）。工具候选的权威来源仍是 `/tools` 实时端点（预设注册即
  *     激活，面板打开就能读），这里留的那份给缓存与回退用（见 `api.ts` 的 `collectLiveTools`）。
  *
  * 观察结果按会话 id 存在内存里，带上限，避免长会话把内存吃掉。
@@ -27,6 +28,7 @@
  * @module dsh-agent-studio/observe
  */
 
+import { registeredToolNameList } from './attribution.js'
 import { rememberPresetObservation } from './cache.js'
 import { resolvePresetId } from './preset.js'
 
@@ -42,20 +44,31 @@ interface SectionFact {
     text: string | null
 }
 
-/** 工具可见面（观察层只取这三个名字数组）。 */
-interface ToolSurfaces {
+/**
+ * 一份工具观察事实（`/tools` 端点与装配期观察共用这一份形状）。
+ *
+ * `reachable`（「本插件收窄之前那一面」）已删除：平台不再公有暴露它，留着只会把一个恒等于
+ * `visible` 的假字段长期挂在对外响应上。
+ */
+export interface ToolFacts {
     visible: string[]
     known?: string[]
+    /** 值 = `known`：平台 0.3 不再暴露「可收窄集合」（`names()` 是私有的）。待下批删除。 */
     restrictable?: string[]
+    owners?: Record<string, string>
 }
 
-/** 一份完整的工具观察事实。 */
-interface ToolFacts {
-    visible: string[]
-    known?: string[]
-    restrictable?: string[]
-    reachable?: string[]
-    owners?: Record<string, string>
+/**
+ * 一次工具名读数。
+ *
+ * 分开报两份是因为两个调用方要的不是同一件事：工具面收窄要**并集**（deny 名单覆盖得越全，
+ * 原生根与 PTC 根下越一致），面板要**当次可见面**（模型真正看得见的那份）。
+ */
+export interface ToolNameUniverse {
+    /** `scope` 根上的条目名；根读不到时 undefined（调用方据此降级）。 */
+    visible?: string[]
+    /** `scope` 根 ∪ 未作用域根 ∪ 注册记账，排序去重；一个源都读不到时为空数组。 */
+    universe: string[]
 }
 
 /** 平台技能摘要（dsh-skill 的 `toSummary` 产物，只取面板用到的字段）。 */
@@ -93,7 +106,7 @@ interface AssembleContext {
     agent?: {
         session?: {
             id?: string
-            header?: { agentPreset?: string; parentSession?: string; cwd?: string }
+            header?: { agentPreset?: string; parentSession?: string; cwd?: string; origin?: string }
         }
         ctx?: unknown
     }
@@ -106,13 +119,9 @@ interface Assembly {
     variables?: Record<string, unknown>
 }
 
-/** 宿主 `tools` 服务（观察层只用 `view`）。 */
-interface ToolsService {
-    view(scope: unknown): {
-        visible: Map<string, unknown>
-        knownNames?: Iterable<string>
-        restrictableNames?: Iterable<string>
-    } | undefined
+/** 宿主 `tools` 服务（本插件只用公有面 `getAll`；`visible` / `names` 在 0.3 是私有的）。 */
+export interface ToolsService {
+    getAll(scope?: unknown): readonly { name?: string }[]
 }
 
 /** 宿主 `skills` 服务（观察层只用 `snapshot`）。 */
@@ -148,45 +157,82 @@ export function observedSessions(): Observation[] {
 }
 
 /**
- * 读某 agent 的工具视图：可见的、已知的、可收窄的。
+ * 读一份「工具名全集」：`scope` 根 ∪ 未作用域根 ∪ 注册记账。
  *
- * 面板要回答「这个工具来自哪一层」「为什么放不进来」，判据只能是这三个集合本身
- * （`dsh-tools` 的 `view()` 返回值）：
+ * 三个源缺一不可，原因是 `getAll` 只列**该 scope 选中的那个根**的条目：
  *
- *   - 在 `restrictableNames` 里 = **继承来的**。预设层、宿主层、profile bundle 都落在
- *     这一档——平台不再往下细分到 row，所以界面也别假装分得出来；
- *   - 在 `knownNames` 里却不在 `visible` 里 = 已知但这个 agent 拿不到，即「放不进来」；
- *   - 在 `visible` 里却不在 `restrictableNames` 里 = 该 agent **本层注册**的
- *     （子代理的机制工具就是这样），本插件的 `restrict()` 收不动它。
+ *  1. `getAll(scope)` —— 原生根给该 scope 的全部注册（该 scope 自己的注册 + 继承面，已扣本次
+ *     restrict），但 PTC 根只给 `run_code` 一条（`dsh-tool-registry-ptc` 的 `getAll`）；
+ *  2. `getAll()`（无参）—— 未作用域上下文选中的根。Web 部署里它就是原生根（`dsh-base`
+ *     基座层启用原生根，PTC 根只在 PTC 预设的 scope 里挂），正好补上第 1 个源缺的那一半；
+ *  3. 注册记账（`registeredToolNameList()`）—— 本进程内经 `ctx.tools.register` 见过的名字，
+ *     前两个源都读不到时兜底。
  *
- * @param ctx - 插件所在的 context。
- * @param scope - 要观察的 **scope key**（装配上下文里就是 `context.scope`）。对 agent 而言
- *   **agent 对象本身就是 scope key**：平台 `createScope(loopCtx, agent)` 以 agent 为 key、
- *   `assembleContextFor` 传 `{ agent, scope: agent }`，`view` 文档也写「the viewing scope
- *   (the agent)」，本插件 `apply.ts` 就在 `view(agent)`。
- * @returns `{ visible, known, restrictable }` 三个名字数组；视图读不到时返回 undefined。
+ * 工具面收窄与面板候选都必须用这一份：只取第 1 个源会让 PTC 预设下的 deny 名单塌成
+ * `['run_code']`（它还是保留名，点名即抛），收窄静默失效。
+ *
+ * @param tools - 宿主工具服务；缺席时 undefined（调用方降级）。
+ * @param scope - 要读的 **scope key**。对 agent 而言 **agent 对象本身就是 scope key**
+ *   （平台 `scopeTarget(this.tools, exec.agent)` 同一口径），所以 `apply.ts` 传 agent。
+ * @returns `{ visible, universe }`；一个源都读不到时 undefined。
  */
-function readToolSurfaces(ctx: Ctx, scope: unknown): ToolSurfaces | undefined {
+export function readToolNameUniverse(tools: ToolsService | undefined, scope: unknown): ToolNameUniverse | undefined {
+    if (typeof tools?.getAll !== 'function') return undefined
+
+    const visible = readRootNames(tools, scope)
+    const unscoped = readRootNames(tools, undefined)
+    const registered = registeredToolNameList()
+    if (visible === undefined && unscoped === undefined && registered.length === 0) return undefined
+
+    return {
+        visible: visible === undefined ? undefined : [...visible].sort(),
+        universe: [...new Set([...(visible ?? []), ...(unscoped ?? []), ...registered])].sort(),
+    }
+}
+
+/**
+ * 读一个根上的条目名。
+ *
+ * 根未就绪、预设破损、PTC 运行时缺席都会让 `getAll` 抛；一律当「读不到」——这一层只做观察
+ * 与降级，绝不能因为自身读失败打断用户的请求或工具调用。
+ *
+ * @param tools - 宿主工具服务。
+ * @param scope - scope key；传 `undefined` 读未作用域根。
+ * @returns 条目名（保持根给出的顺序）；读不到时 undefined。
+ */
+function readRootNames(tools: ToolsService, scope: unknown): string[] | undefined {
     try {
-        const tools = ctx.get?.('tools') as ToolsService | undefined
-        if (tools?.view === undefined) return undefined
-
-        // 参数是 scope key：`view(scope)` 会把它喂给 `chainLayers` / `peek`
-        // （dsh-tools 第 2854 行）。对 agent 而言那就是 agent 对象本身。
-        const view = tools.view(scope)
-        if (view?.visible === undefined) return undefined
-
-        return {
-            // `visible` 是 Map（名字 → 定义），要取名字必须走 keys()。
-            visible: [...view.visible.keys()].sort(),
-            known: view.knownNames === undefined ? undefined : [...view.knownNames].sort(),
-            restrictable: view.restrictableNames === undefined ? undefined : [...view.restrictableNames].sort(),
-        }
+        return tools.getAll(scope)
+            .map((definition) => definition.name)
+            .filter((name): name is string => typeof name === 'string')
 
     } catch {
-        // 视图不可读是可接受的状态（注册表未就绪、或该 scope 尚无层级）。
-        // 观察失败绝不能影响请求本身。
         return undefined
+    }
+}
+
+/**
+ * 读某 scope 此刻的工具观察事实（本插件**收窄之后**那一份）。
+ *
+ * `visible` 只报 scope 根（模型当次真正看得见的那份），`known` / `restrictable` 报候选全集
+ * （见 `readToolNameUniverse`）。`restrictable` 与 `known` 同源是临时降级：平台 0.3 把
+ * 「可收窄集合」收成了私有方法 `names()`，公有面拿不到第二档口径。
+ *
+ * @param tools - 宿主工具服务。
+ * @param scope - 要观察的 scope key（装配上下文里就是 `context.scope`，对 agent 而言就是
+ *   agent 对象本身）。
+ * @param ownerOf - 归因查询；没挂归因层时 undefined，整张来源表就不产出。
+ * @returns 工具观察事实；一个源都读不到时 undefined。
+ */
+export function readToolFacts(tools: ToolsService | undefined, scope: unknown, ownerOf?: (name: string) => string | undefined): ToolFacts | undefined {
+    const reading = readToolNameUniverse(tools, scope)
+    if (reading === undefined) return undefined
+
+    return {
+        visible: reading.visible ?? [],
+        known: reading.universe,
+        restrictable: reading.universe,
+        owners: ownersFor(reading.universe, ownerOf),
     }
 }
 
@@ -303,7 +349,7 @@ export function mountObservation(ctx: Ctx, logger: Logger, deps: { ownerOf?: (na
         const sections = assembly?.sections
         if (!Array.isArray(sections) || sessionId === undefined) return result
 
-        const surfaces = readToolSurfaces(ctx, context?.scope)
+        const toolFacts = readToolFacts(ctx.get?.('tools') as ToolsService | undefined, context?.scope, ownerOf)
         const skills = await readSkillCatalog(ctx, context)
         // 当前预设必须走 resolvePresetId；出生预设只留作对照——两者实测会不一致
         // （见 docs/platform-capabilities.md §5.1），而预设自己打的日志更不可信：
@@ -327,23 +373,6 @@ export function mountObservation(ctx: Ctx, logger: Logger, deps: { ownerOf?: (na
             variables[name] = typeof value === 'string' ? value : null
         }
 
-        let toolFacts: ToolFacts | undefined
-        if (surfaces !== undefined) {
-            const allNames: string[] = [...new Set([
-                ...(surfaces.visible ?? []),
-                ...(surfaces.known ?? []),
-                ...(surfaces.restrictable ?? []),
-            ])]
-
-            toolFacts = {
-                ...surfaces,
-                // 「本插件收窄之前」的那一面由 `/tools` 实时端点给（见 `api.ts` 的
-                // `collectLiveTools`）；这里保留键名只为兼容旧缓存与界面，值就是当次可见面。
-                reachable: surfaces.visible,
-                owners: ownersFor(allNames, ownerOf),
-            }
-        }
-
         remember(sessionId, {
             sessionId,
             presetId,
@@ -362,17 +391,17 @@ export function mountObservation(ctx: Ctx, logger: Logger, deps: { ownerOf?: (na
         // 只在该会话首次被观察时打，避免每个请求都刷屏。
         if (isFirstSight) {
             logger.info?.(
-                `[agent-studio] 首次观察到会话 ${sessionId.slice(0, 18)}… · 预设 ${presetId ?? '解析不出'} · 段 ${sections.length} · 工具 ${surfaces?.visible?.length ?? '?'}`,
+                `[agent-studio] 首次观察到会话 ${sessionId.slice(0, 18)}… · 预设 ${presetId ?? '解析不出'} · 段 ${sections.length} · 工具 ${toolFacts?.visible?.length ?? '?'}`,
             )
 
             // 清单也打出来。它同时是验证生效层（段过滤 / 工具收窄）真的改动了投递的直接证据，
             // 也是日志侧复现面板显示内容的唯一途径。
-            // 第三行是平台**认识**的工具名字（`knownNames`，含被守卫挡掉的）：他报「放行了却没有」
+            // 第三行是**候选全集**（`known`，两个根 + 注册记账的并集）：他报「放行了却没有」
             // 时先看这一份——名字不在里面 ⇒ 平台根本不认识它，在里面却不可见 ⇒ 被某个守卫挡掉了。
-            // 「本插件收窄之前」的那一面不在日志里，由 `/tools` 端点实时读（见 `api.ts`）。
+            // 「本插件收窄之前」的那一面已没有公有读法，`/tools` 端点给的也是并集（见 `api.ts`）。
             logger.info?.(`[agent-studio] 平台段清单 · ${sections.map((s) => s?.name).join(' · ')}`)
-            logger.info?.(`[agent-studio] 工具清单 · ${surfaces?.visible?.join(' · ') ?? '（视图读不到）'}`)
-            logger.info?.(`[agent-studio] 平台已知 · ${surfaces?.known?.join(' · ') ?? '（读不到）'}`)
+            logger.info?.(`[agent-studio] 工具清单 · ${toolFacts?.visible?.join(' · ') ?? '（根读不到）'}`)
+            logger.info?.(`[agent-studio] 候选全集 · ${toolFacts?.known?.join(' · ') ?? '（读不到）'}`)
         }
 
         return result

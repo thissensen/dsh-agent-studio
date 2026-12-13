@@ -5,7 +5,7 @@
  */
 import * as React from 'react'
 import type { ChangeEvent } from 'react'
-import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Switch } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { BackgroundMode } from '../../host/types'
 import { ROW_SPACER, ROW_TAIL, STYLE } from '../styles'
 import { useT } from './panel-translate'
@@ -198,7 +198,7 @@ export function AgentPanel(props: AgentPanelProps) {
                 value: agent.model,
                 models,
                 warnings: modelWarnings,
-                // 主代理是「后备形态」：平时用对话界面选的模型，它失败才轮到这条链。
+                // 这条路由只在「被当子代理派出去」时生效：留空 = 派活那一刻继承父会话的路由（之后父会话换模型不影响已派出的子会话）。
                 tail: h(HelpTip, { key: 'help', size: 'wide', text: t('model.primaryHelp') }),
                 onChange: (model) => onPatch({ model }),
                 onLoadEfforts,

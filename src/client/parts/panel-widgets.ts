@@ -6,7 +6,7 @@
 import * as React from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactElement, ReactNode } from 'react'
-import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, IconChevronDownOutlineRegular, IconChevronUpOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { CopyKey, Translate } from '../locales'
 import type { BackgroundMode } from '../../host/types'
 import type { PresetPresentation } from '../../host/preset-presentation'

@@ -17,12 +17,18 @@ import type { Plugin } from 'vite'
  *
  * `react-dom` 也在平台 seed 表里（primitives 的 Modal/HoverCard 用它做 portal），
  * 自绘浮层要 portal 到 body，走同一个运行时实例。
+ *
+ * 组件库写 `…/client` 子路径：0.3.0 起包根只剩 Host 空壳（`lib/index.js` 只导出
+ * `apply`），真组件在 `exports["./client"]`。平台装载器会把这个后缀剥掉再查表
+ * （`resolveModuleId` → `stripClientSuffix`），所以浏览器侧照旧命中同一个模块；
+ * 而 rollup 的 `external` 是字面量匹配，名单不跟着写成同一个 specifier 就会去解析
+ * 那个非 ESM 的 `lib/client.js`，报「X is not exported by …」。
  */
 export const EXTERNAL_MODULES = [
     'react',
     'react/jsx-runtime',
     'react-dom',
-    '@deepseek-ai/dsh-client-ui-primitives',
+    '@deepseek-ai/dsh-client-ui-primitives/client',
 ]
 
 /**

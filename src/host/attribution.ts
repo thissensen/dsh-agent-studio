@@ -17,6 +17,10 @@
  * （dsh-context 的注释里同样承认这一点）。归因错一两个不影响用途——面板拿它分组，
  * 归不到的名字落到「其他来源」，不会凭空编出处。
  *
+ * 第三条用途是**注册记账**：平台 0.3 的 `tools.getAll()` 只列「某个根」的条目（PTC 根只有
+ * run_code 一条），于是「平台到底装了哪些名字」没有一份公有清单。归因层本来就包了
+ * `register`，顺手无条件记下每个注册名，给观察层与 `/tools` 端点当兜底来源。
+ *
  * `FIRST_PARTY_SOURCES` 兜的是**本插件挂上之前**就注册完的官方工具：那一刻没有观察者，
  * 只能按名字认。表抄自 dsh-context 的同名表（Apache-2.0），值写成包名的短形式
  * （去掉 `@deepseek-ai/` 前缀），与 live 记录里的插件名长短一致、界面好读。
@@ -25,6 +29,23 @@
  */
 
 import type { Ctx, Logger } from './types.js'
+
+/**
+ * 本进程内经 `ctx.tools.register` 见过的工具名。
+ *
+ * 为什么单有一份：`tools.getAll()` 只给「某个根」的条目——PTC 根只给 run_code 一条
+ * （dsh-tool-registry-ptc 的 `getAll`），所以面板候选与工具面收窄都缺一份「平台到底装了哪些
+ * 名字」的清单。归因层本来就包了 `register`，顺手记下来最省事。
+ *
+ * 边界：只记**本插件挂上之后**发生的注册。基座层那些在挂载前就注册完的，靠
+ * `FIRST_PARTY_SOURCES` 兜——所以它只能当兜底来源，不能单独拿它当候选全集。
+ */
+const registeredToolNames = new Set<string>()
+
+/** 读一份注册记账（调用方只读，不许拿去改）。 */
+export function registeredToolNameList(): string[] {
+    return [...registeredToolNames]
+}
 
 /** 本插件自己注册的工具——注册者不言自明，不必等 live 记录。 */
 const SELF_TOOL_NAMES = new Set(['studio_list_subagents', 'studio_delegate'])
@@ -55,9 +76,16 @@ const FIRST_PARTY_SOURCES: Record<string, string> = Object.freeze({
     todo_write: 'dsh-tool-todo',
     subagent: 'dsh-tool-subagent',
     subagent_fork: 'dsh-tool-subagent',
+    list_subagent_models: 'dsh-tool-subagent',
+    structured_output: 'dsh-subagent',
     send_message: 'dsh-tool-subagent-control',
     interrupt_agent: 'dsh-tool-subagent-control',
     list_agents: 'dsh-tool-subagent-control',
+    wait_agent: 'dsh-tool-subagent-control',
+    team_task_create: 'dsh-tool-agent-team',
+    team_task_list: 'dsh-tool-agent-team',
+    team_task_get: 'dsh-tool-agent-team',
+    team_task_update: 'dsh-tool-agent-team',
     ralph: 'dsh-tool-ralph',
     workflow: 'dsh-tool-workflow',
     run_code: 'dsh-tools',
@@ -67,7 +95,10 @@ const FIRST_PARTY_SOURCES: Record<string, string> = Object.freeze({
     create_goal: 'dsh-tool-goal',
     get_goal: 'dsh-tool-goal',
     update_goal: 'dsh-tool-goal',
-    lsp: 'dsh-tool-lsp',
+    document_render: 'dsh-tool-document',
+    document_convert: 'dsh-tool-document',
+    document_recalculate: 'dsh-tool-document',
+    // lsp 是死项，已删：平台没有 dsh-tool-lsp 包，`ctx.lsp` 是服务不是工具（2026-11 核实）。
 })
 
 /**
@@ -158,6 +189,8 @@ export function mountAttribution(ctx: Ctx, logger: Logger): { ownerOf(name: stri
         const wrappedRegister: AttributableRegister = function (this: unknown, ...args: unknown[]): unknown {
             const owner = readerName()
             const def = args[0] as { name?: string } | undefined
+            // 记账无条件：`live` 只在有 owner 时记（用于归因），这里记的是「平台装过这个名字」。
+            if (typeof def?.name === 'string') registeredToolNames.add(def.name)
             if (owner !== undefined && typeof def?.name === 'string') live.set(def.name, owner)
 
             return original.apply(this, args)
