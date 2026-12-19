@@ -33,11 +33,14 @@
  *     平台的私有 `names(scope).restrictable` 里，否则整次调用抛错，而公有面拿不到那份集合
  *     （2026-11 用户拍板去掉 `allow` 路径）；`deny` 反过来接受任何名字，多列几个当前不存在的
  *     名字也无害。
- *   - 执行层：`guard()` —— 拦「晚注册逃逸」与本层工具的实际调用。声明层没有落点
- *     （瀑布产物里没有 `tools`），本层工具只能在这里拦，表现为「能看不能调」。
+ *   - 执行层：`guard()` —— **只兜模型直调**（`exec.parent === undefined`）的残余面：晚注册
+ *     逃逸与本层工具的实际调用。声明层没有落点（瀑布产物里没有 `tools`），本层工具只能在这里
+ *     拦，表现为「能看不能调」。**PTC 程序内的嵌套子调用（`exec.parent !== undefined`）一律
+ *     放行**：让工具从上下文里消失、模型看不见才是本插件的主手段，拦截不是本意，`guard` 也
+ *     不是安全边界（程序里硬写名字仍可能调到，代价已接受）。
  *
  * 两招判据同源：**不在工具集并集里的，除两个勾不到的机制工具外一律收**（见
- * `isExemptToolName`）。
+ * `isExemptToolName`）；这条判据只对模型直调成立（嵌套子调用不看名字，见 `ToolExecLike`）。
  *
  * @module dsh-agent-studio/apply
  */
@@ -66,9 +69,16 @@ interface ToolService extends ToolsService {
     [key: string]: unknown
 }
 
-/** guard 拿到的执行上下文（只用到 `name`）。 */
+/**
+ * guard 拿到的执行上下文（只用到 `name` 与 `parent`）。
+ *
+ * `parent` 是平台 `ToolExecutionInput.parent`（`dsh-tools/src/contracts.ts`）：有值即表示这是
+ * PTC 程序发出的嵌套子调用——`dsh-tool-registry-ptc` 组装嵌套调用时写 `parent: { token, host }`
+ * （`lib/index.js:657`）；模型直调没有这个字段。口径是 `!== undefined`：字段在场就放行。
+ */
 interface ToolExecLike {
     name?: unknown
+    parent?: unknown
     [key: string]: unknown
 }
 
@@ -204,6 +214,9 @@ const MECHANISM_TOOL_NAMES = new Set(['run_code', 'structured_output'])
  * 平台自装的派活 / 团队工具（官方 `subagent` / `send_message` / `team_task_*` …）不在
  * 例外里：它们同样出现在候选全集里、用户自己能勾。豁免 `subagent` 会让模型永远优先走
  * 「立即返回」的原生派活，插件那条阻塞档（`background: foreground`）再也用不上。
+ *
+ * 这份名单只服务模型直调的按名字判定：PTC 程序内的嵌套子调用不看名字、直接放行（见
+ * `ToolExecLike` 的 `parent`）。所以别把 `cua` 这类只在程序里出现的内部绑定名加进来。
  */
 function isExemptToolName(name: string): boolean {
     return MECHANISM_TOOL_NAMES.has(name)
@@ -812,7 +825,8 @@ function buildSections(platformSections: Section[] | undefined, sectionConfigs: 
  *    覆盖得到就够；覆盖不到的（PTC 根只给 `run_code`）只能靠 guard 兜。
  *  - `guard()` —— 执行期兜底，拦两类漏网：晚于挂载才注册的继承工具（MCP 重连等），
  *    以及注册在 **agent 本层**（= 该 agent 作用域自己的注册）、`restrict()` 按设计收不动的
- *    工具。按名字实时判：不在工具集里、又不是豁免名的一律拦。
+ *    工具。按名字实时判：不在工具集里、又不是豁免名的一律拦。**只判模型直调**；PTC 程序
+ *    内的嵌套子调用一律放行（见 `ToolExecLike` 的 `parent`）。
  *
  * 根读不到时**放弃视图收窄**（退默认全给），但 guard 照挂——绝不「当作全排除」。
  *
@@ -851,6 +865,9 @@ function mountChildToolSurface(logger: Logger, agent: Agent, toolNames: string[]
     const disposers: Array<() => void> = []
     if (typeof tools.guard === 'function') {
         disposers.push(tools.guard((exec: ToolExecLike) => {
+            // 嵌套子调用一律放行：执行层只兜模型直调（见 ToolExecLike）。
+            if (exec?.parent !== undefined) return undefined
+
             const name = exec?.name
             if (typeof name !== 'string' || wanted.has(name) || isExemptToolName(name)) return undefined
 
@@ -866,7 +883,7 @@ function mountChildToolSurface(logger: Logger, agent: Agent, toolNames: string[]
  * 收窄该 agent 的工具面（主代理路径）。
  *
  * 名单 = 候选全集 − 工具集并集 − 豁免名（与 `mountChildToolSurface` 同一口径）；根读不到时
- * 只挂 guard。
+ * 只挂 guard。`guard` 只判模型直调，PTC 程序内的嵌套子调用放行（见 `ToolExecLike` 的 `parent`）。
  *
  * @param logger - 用于报错与诊断的 logger。
  * @param tools - 工具服务。
@@ -898,10 +915,13 @@ function applyToolSurface(logger: Logger, tools: ToolService, agent: Agent, poli
         logger.warn?.(`[agent-studio] agent ${agent.id} 的工具根读不到，跳过视图收窄（guard 兜底照挂）· ${label}`)
     }
 
-    // guard 的判据只有一条：不在工具集里、又不是豁免名的，一律拦。这样两类漏网都
+    // 判据只对模型直调成立：PTC 程序内的嵌套子调用（`parent` 有值）一律放行，与子代理 guard
+    // 同语义。对模型直调，判据只有一条：不在工具集里、又不是豁免名的，一律拦。这样两类漏网都
     // 逃不掉——晚于挂载才注册的继承工具（MCP 重连等），以及注册在 agent 本层（= 该 agent
     // 作用域自己的注册）、`restrict()` 按设计收不动的工具。
     const denyReason = (exec: ToolExecLike) => {
+        if (exec?.parent !== undefined) return undefined
+
         const name = exec?.name
         if (typeof name !== 'string' || keepNames.has(name) || isExemptToolName(name)) return undefined
 
@@ -1045,13 +1065,15 @@ async function applySkillSurface(logger: Logger, agent: Agent, policy: SurfacePo
  */
 
 /**
- * 把 `tools:sdk` 段正文里「收不动、又调不了」的工具删掉，让声明与执行一致。
+ * 把 `tools:sdk` 段正文里「`restrict()` 收不动、工具集里又没勾」的工具条目删掉：
+ * 它决定模型在 PTC 下看得见哪些工具声明。
  *
  * **判据是正文自己的条目名**（rc.1 起）：`renderToolsSdk` 把当前声明的工具逐条渲染成
  * `interface ToolArgsMap/ToolOutputMap` 的键（`dsh-tool-registry-ptc/src/ts-types.ts:309-336`），
- * 所以「正文条目 − 工具集并集 − 豁免名」正好是这道裁剪该删的全部名字，删干净即声明与执行一致。
+ * 所以「正文条目 − 工具集并集 − 豁免名」正好是这道裁剪该删的全部名字，删干净即声明与工具集一致。
  * 豁免名与 guard 同源（`isExemptToolName`）：guard 放行的名字这里也必须留声明，否则会变成
- * 「调得到、模型却看不见」。
+ * 「调得到、模型却看不见」。嵌套子调用是例外：程序里硬写名字不依赖声明，正文裁掉也仍可能
+ * 调到（`guard` 只判直调，已接受代价）。
  * 以前读 `tools.view().visible`，而 rc.1 没有这个读法（`dsh-tools/src/index.ts:305` 是
  * private），于是这道裁剪每次静默跳过。
  *
