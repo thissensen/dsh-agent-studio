@@ -235,7 +235,7 @@ export interface SessionsService {
  * 平台的一条会话（`dsh-session` 的 `Session`）。只声明中转层用到的成员。
  *
  * `append()` 写 surface 事件（`user/message` 这类进上下文的事件）**必须**带 `surfaceOp`，
- * 缺了直接抛（`dsh-session/src/surface.ts:316-318`）。
+ * 缺了直接抛（`dsh-session/src/surface.ts:297-300`）。
  */
 export interface SessionLike {
     id: string
@@ -243,8 +243,8 @@ export interface SessionLike {
     /**
      * 已落盘的请求头；`config` 是这次请求实际走的 provider/model（`reasoningEffort` 可空）。
      *
-     * 形状只声明这一处：派活层要用它读出「父会话当前的路由」（继承本会话的主候选），
-     * 中转层要用它判断这次请求是不是还走中转（平台 `request/header` 的实际路由，坑 74）。
+     * 中转层用它判断这次请求是不是还走中转（平台 `request/header` 的实际路由，坑 74）。
+     * 派活层**不**读它：继承型子代理的主候选取父 Agent 的 `model.current()`（已选未发的路由优先）。
      */
     requestHeader?(): { config?: { provider?: string; model?: string; reasoningEffort?: string } } | undefined
 }

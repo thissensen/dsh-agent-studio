@@ -52,12 +52,9 @@ DSH 每轮给模型的**系统提示词不是一个整块**，而是**按段拼�
 | `tool:jobs` | `dsh-tool-jobs` | 后台任务的查看与终止 |
 | `tool:web_search` `tool:web_fetch` | `dsh-tool-web` | 搜索与抓取（抓回来的内容按外部不可信数据处理） |
 | `tool:goal` | `dsh-tool-goal` | 长期目标的用法与轮次限制 |
-| `tool:workflow` | `dsh-tool-workflow` | 什么时候才该写编排脚本 |
 | `tool:subagent` `tool:subagent_fork` | `dsh-tool-subagent` | 委派：后台起、并行起、结果怎么收 |
-| `tool:ralph` | `dsh-tool-ralph` | Ralph 式迭代（出厂关闭） |
 | `tool:terminal` | `dsh-tool-terminal` | 持久终端（跨调用保留 shell / REPL 状态） |
 | `tool:str_replace_editor` | `dsh-tool-str-replace-editor` | Claude Code 风格的查看 / 创建 / 替换 / 插入 |
-| `tool:cordis` | `dsh-tool-cordis` | 运行时检查与动态包 |
 
 - **工具不在场 = 段不在场**：收窄工具面时不用管这些段，它们跟着工具走。
 - 反过来讲：**想让模型「会用」某个工具，光把它放进工具集是不够的**——对应的 `tool:*` 段也要留在提示词集里，否则模型拿得到工具、却不知道该怎么用。
@@ -82,6 +79,9 @@ DSH 每轮给模型的**系统提示词不是一个整块**，而是**按段拼�
 | `ui:deliverable-file-references` | `dsh-client-ui-deliverables` | 交付的产物要在回复里点名（界面会把它变成可点的文件） |
 | `mcp-resource-servers` | `dsh-mcp-resources` | 可用的 MCP 资源服务器清单 |
 | `mcp:<服务器名>` | `dsh-mcp-client` | 单个 MCP 服务器自己的说明 |
+| `team:policy` | `dsh-tool-agent-team` | 共享任务板的用法约定（root 会话开了 Team 模式才有正文） |
+
+- **还有一类「运行时上下文」**：由 `ctx.systemPrompt.context()` 注册，与段分开算——`working-directory:current`（`dsh-working-directory-context`）、`subagent:identity`（`dsh-tool-subagent-control`，`required: true`，子代理树里每个 agent 的身份句）等。它们不是段，提示词集里点不到名。
 
 ## 插件自己注册的段
 
@@ -92,7 +92,7 @@ DSH 每轮给模型的**系统提示词不是一个整块**，而是**按段拼�
 | `tool-normalizer:guidance` | `dsh-tool-normalizer` | 工具调用的可靠性建议（PTC 下怎么写完整可执行的程序） |
 | `ui:file-review-references` | `dsh-file-review` | 文件审阅结果的引用格式（该插件与当前平台不兼容、已卸载，段名只作示例） |
 
-- 判据很简单：**前缀不属于平台那几套**（`harness:` / `deployment:` / `app:` / `tool:` / `tools:` / `context:` / `plan:` / `ui:` / `mcp`）的，基本都是插件自带的。
+- 判据很简单：**前缀不属于平台那几套**（`harness:` / `deployment:` / `app:` / `tool:` / `tools:` / `context:` / `plan:` / `ui:` / `mcp` / `team:`）的，基本都是插件自带的。
 - 面板认不出的段名会归进「其他」组，**不猜它的用途**——想知道它做什么，展开看正文。
 
 ## 配提示词集时怎么用这份清单

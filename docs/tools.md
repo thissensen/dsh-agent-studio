@@ -13,10 +13,9 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 
 | 工具 | 来自 | 做什么 |
 | --- | --- | --- |
-| `read` `write` `edit` `read_image` | `dsh-tool-fs` | 带行号读 UTF-8 文本、原子写入、字面量编辑、读取图片 |
+| `read` `write` `edit` `apply_patch` `read_image` | `dsh-tool-fs` | 带行号读 UTF-8 文本、原子写入、字面量编辑、打补丁、读取图片 |
 | `glob` `grep` | `dsh-tool-fs-search` | 文件发现与内容搜索 |
 | `str_replace_editor` | `dsh-tool-str-replace-editor` | Claude Code 风格的查看 / 创建 / 替换 / 插入 |
-| `lsp` | `dsh-tool-lsp` | 查询语言服务器，精确导航代码（定义 / 引用 / 实现 / 悬停） |
 
 - `read` 只处理 UTF-8 文本；`write` 是完整替换，`edit` 是字面量替换（默认要求唯一匹配）。
 - `read_image` 需要宿主挂了持久附件服务，**而且只对声明支持图像输入的模型有效**——文本模型上调用会被拒。图像一旦进历史，之后每轮请求都会计费，直到被压缩。
@@ -43,14 +42,11 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 | --- | --- | --- |
 | `subagent` | `dsh-tool-subagent` | 把工作委派给子代理 |
 | `subagent_fork` | 同上（fork 变体） | 不暴露模型选择、继承父级上下文的委派 |
-| `send_message` `interrupt_agent` `list_agents` | `dsh-tool-subagent-control` | 对可续接子代理的中途引导、打断与清点 |
-| `workflow` | `dsh-tool-workflow` | 运行一段 JavaScript 编排脚本，把活儿扇出给多个子代理 |
-| `ralph` | `dsh-tool-ralph` | 围绕不可变目标的前台全新 agent 迭代（出厂关闭） |
-| `spawn_teammate` `team_task_create` `team_task_get` `team_task_list` `team_task_update` `wait_agent` `interrupt_agent` `list_agents` `send_message` | `dsh-experimental-tool-agent-team`（实验） | 具名 teammate + 共享任务板 + 持久消息的团队协作（九个工具） |
+| `send_message` `interrupt_agent` `list_agents` `wait_agent` | `dsh-tool-subagent-control` | 对可续接子代理的中途引导、打断、清点与等来信 |
+| `team_task_create` `team_task_get` `team_task_list` `team_task_update` | `dsh-tool-agent-team` | 共享任务板：创建、读取、列出与更新任务（root 会话开了 Team 模式才给模型） |
 
 - `subagent` 只有一种启动语义：每次委派都**立即返回子代理 id**，结果由运行时投递给父模型，不阻塞当前轮次；能不能中途引导或事后追问，取决于后端能力（能续接的用 `send_message`，不能的只在完成通知里给最终答复）。
-- `workflow` 用在**用户明确要求工作流或大型多 agent 编排**时；父轮次会等所有委派结束，取消或异常返回错误，而不是部分成功。
-- 三者的分工：普通长期工作用 `goal`，有界委派用 `subagent` 或 `workflow`，Ralph 式迭代只在用户明确要求时用。
+- 分工：普通长期工作用 `goal`，有界委派用 `subagent`。
 - 本插件提供替代路径：`studio_list_subagents` 列出该 agent 名下的子代理，`studio_delegate` 按代理 id 派活——**只有走它，子代理那套独立配置（提示词 / 工具 / 技能 / 模型）才认得出身份、才生效**。官方 `subagent` **没有豁免**：工具集里写了才有（没写时原生档看得见、调不动，PTC 档看不见——但程序里硬写 `tools.subagent(...)` 仍能调到）；就算写了，它派出的子代理没有角色登记，只能按该预设绑定的主代理那套面走。
 - **`studio_delegate` 只有一种入口：`tasks` 数组。** 每项 `{ agent, prompt, description? }`，派一个也写成一项数组（插件不设条数上限）。`agent` / `prompt` 这两个单发参数与 `run_in_background` 参数**都已删除**——要不要等不看参数，只看目标代理自己的**后台模式**档。
 - **整批阻不阻塞是 OR 判定**：一项「阻塞」就整批阻塞。不阻塞的那几项会被同批连坐——这是有意的取舍：一次工具调用只能交回一次结果。
@@ -63,7 +59,7 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 - **一项都没起来**（整批都是启动失败）⇒ 整次调用直接抛第一个启动错误，不返回一张空回执。
 - **取消不做 partial**：阻塞批被取消或 PTC 超时 ⇒ 整次调用失败、**不返回部分结果**，错误文案会指你去打开面板上的「突破 PTC 120 秒限制」。不阻塞批不受影响——那些子代理已经在平台上自己跑。
 - **并行写法**：多个任务放进**一次** `tasks`。连写两行 `await` 是**串行**——那是 JavaScript 语义，不是插件限制。
-- `agent-team` 是**实验组**的团队玩法：teammate 持久存在、成员之间互相发持久消息、共享一块任务板（`team_task_*` 用 revision 做 compare-and-set）。它的 `send_message` / `interrupt_agent` / `list_agents` **取代**旧版 `dsh-tool-subagent-control` 的同名工具——两者同用时要禁用旧定义。
+- `dsh-tool-agent-team` 只加四个共享任务板工具（`team_task_create` / `team_task_get` / `team_task_list` / `team_task_update`，用 revision 校验）；teammate 的创建与联络仍是标准 `subagent` / `subagent_fork` / `send_message` / `list_agents` / `interrupt_agent`，等来信走 `dsh-tool-subagent-control` 的 `wait_agent`。任务工具只在 root 会话开了 Team 模式时才给模型。
 
 ## 目标与计划
 
@@ -71,7 +67,7 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 | --- | --- | --- |
 | `todo_write` | `dsh-tool-todo` | 维护一份可见的任务清单 |
 | `get_goal` `create_goal` `update_goal` | `dsh-tool-goal` | 读取、创建与更新持久目标 |
-| `schedule_create` `schedule_delete` `schedule_list` | `dsh-schedule` | 会话内的提醒（创建 / 删除 / 列出） |
+| `schedule_create` `schedule_list` `schedule_view` `schedule_edit` | `dsh-tool-schedule` | 会话内的提醒（创建 / 查看 / 编辑 / 列出） |
 | `exit_plan_mode` | `dsh-plan-mode` | 规划模式专用：提交计划供评审，获批后退出规划模式 |
 
 - `todo_write` **每次整表替换**；列表归属创建它的那一个 agent 会话，子代理各有各的，无法共享。
@@ -130,11 +126,8 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 
 | 工具 | 来自 | 做什么 |
 | --- | --- | --- |
-| `cordis_inspect_list` `cordis_inspect_query` `cordis_inspect_self` | `dsh-tool-cordis` | 查看实时 Cordis 运行时 |
-| `cordis_define` `cordis_run` `cordis_stop` `cordis_undefine` | 同上 | 创建、运行、停止、更新或移除临时动态包 |
+| `cordis_inspect` | `dsh-tool-cordis` | 只读查看运行时 API：不带 `query` 时列出 provider，带 `query` 时读某个方法的签名（不能调用业务方法、不能改运行时） |
 | `run_code` | `dsh-tool-registry-ptc` | 针对可用工具执行 TypeScript 程序（PTC 的唯一入口工具；不注册进工具表，这个工具名由 PTC 根注册表保留） |
-
-定义只存在于进程内存中，DSH 重启即消失；这个过程不写仓库文件、不安装依赖，也不改 `cordis.yml`。
 
 - `run_code` 是 PTC 档的唯一入口工具：预设挂了 PTC 的根注册表行时，模型能直接调的就只有它，其余工具都得写在程序里（声明见 `tools:sdk` 段）。
 
@@ -145,9 +138,12 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 | `session_search` `session_trace` `session_event_read` `session_event_search` `session_event_trace` | `dsh-tool-session-query` | 检索历史会话与事件，追溯会话谱系与事件替换关系 |
 | `list_mcp_resources` `list_mcp_resource_templates` `read_mcp_resource` | `dsh-mcp-resources` | 列出 / 读取 MCP 服务器提供的资源 |
 | `plugin_manager` | `dsh-plugin-manager` | 列出当前 profile 的插件与组合包，启用 / 禁用 / 安装 / 移除 |
+| `session_send_message` | `dsh-tool-session-control` | 给另一个独立会话发消息（只在用户明确要求时用） |
+| `load_workspace_dependencies` | `dsh-tool-workspace-dependencies` | 取随包自带的 Python / 库 / Node / pnpm 的绝对路径（官方办公文件用这套库） |
 
 - 会话检索类工具只对**已授权**的会话生效；搜当前会话时会排除执行此次调用的步骤本身。
 - `plugin_manager` 直接改当前 profile 的插件组合（等于替你在界面上点插件管理）——用它装卸插件时心里有数。
+- `session_send_message` 与 `load_workspace_dependencies` 在默认组合里是**停用行**：前者只在 Web 组合里挂且行上带 `disabled: true`，后者只在 Desktop profile 且设了 `DSH_PRIMARY_RUNTIME` 时才启用。要用得先在组合里启用。
 
 ## 策略：不注册工具，但决定工具怎么表现
 
@@ -157,7 +153,6 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 | --- | --- |
 | `dsh-tool-registry-native` | 原生呈现：工具声明直接进 `request.tools` |
 | `dsh-tool-registry-ptc` | PTC 呈现：注册 `run_code` 这一件入口工具，工具目录渲染成 `tools:sdk` 段的 TypeScript 声明 |
-| `dsh-agent-tool-presentation` | 旧写法：按 `config.mode` 挂上面两个根注册表之一，效果与新写法同档 |
 | `dsh-tool-call-timeout-policy` | 给配合取消的工具调用设协作式时间上限，超时映射成清晰的模型错误 |
 | `dsh-compaction-tool-result-pruner` | 工具结果过大时先裁进预算，再交给会话压缩器 |
 | `dsh-compaction-image-offload` | 图像超出路由预算时，用占位符替换最旧的图片并重试 |
@@ -167,6 +162,6 @@ DSH 官方提供的工具包（`dsh-tool-*`、实验组 `dsh-experimental-*` 与
 
 ## 配工具集时怎么用这份清单
 
-- 本插件的工具集**按名字收窄**：上面每个工具名都可以是成员；清单之外的工具（其它插件、MCP 的 `mcp__…` 工具）同样能进工具集。收窄的判据是「候选全集 − 工具集并集 − 豁免名」，而**豁免名只有 `run_code` 与 `structured_output` 两个机制工具**（判据：用户勾得到吗，勾不到的才豁免，理由见「功能详解 → 工具集」）——上面表里的派活 / 团队工具（`subagent` / `send_message` / `list_agents` 这一族）跟别的工具一样，写了才给；**本插件自己的 `studio_delegate` / `studio_list_subagents` 也不在豁免里**。执行期还有一道 `guard()` 兜底，但它**只判模型直调**（不在工具集里、又不是豁免名的直调会被拒）；PTC 程序内的嵌套子调用一律放行 ⇒ 没勾的本层工具在程序里硬写 `tools.<名字>` 仍会执行（已接受代价），继承面工具已被 `restrict()` 摘掉、硬写也是 `UNKNOWN_TOOL`。工具集决定模型看到什么——上下文精简是主手段，拦截不是本意。
+- 本插件的工具集**按名字收窄**：上面每个工具名都可以是成员；清单之外的工具（其它插件、MCP 的 `mcp__…` 工具）同样能进工具集。收窄的判据是「候选全集 − 工具集并集 − 豁免名」，而**豁免名只有 `run_code`**（判据：用户勾得到吗，勾不到的才豁免，理由见「功能详解 → 工具集」）——上面表里的派活 / 团队工具（`subagent` / `send_message` / `list_agents` 这一族）跟别的工具一样，写了才给；**本插件自己的 `studio_delegate` / `studio_list_subagents` 也不在豁免里**。执行期还有一道 `guard()` 兜底，但它**只判模型直调**（不在工具集里、又不是豁免名的直调会被拒）；PTC 程序内的嵌套子调用一律放行 ⇒ 没勾的本层工具在程序里硬写 `tools.<名字>` 仍会执行（已接受代价），继承面工具已被 `restrict()` 摘掉、硬写也是 `UNKNOWN_TOOL`。工具集决定模型看到什么——上下文精简是主手段，拦截不是本意。
 - 一个工具集都不装 = 一个工具都不给；装了就只看勾的。
 - **`bash` / `pwsh` 是个例外**：只要 shell 可见，命令里跑什么就由模型决定，工具面收窄管不到它内部。要让收窄真正成立，就得在「给不给 shell」这一层做决定。

@@ -31,9 +31,9 @@ interface PresetAuthoringService {
 }
 
 /**
- * 平台 `register` 返回的是注销函数：`Promise<() => Promise<void>>`（rc.2 npm 包
- * `lib/types/index.d.ts:44`）。`AsyncDisposable` 是 `acquireScope` 的返回形状（同文件
- * `:129-131`），两者别混。
+ * 平台 `register` 返回的是注销函数：`Promise<() => Promise<void>>`（`dsh-agent-preset-registry`
+ * 的 `lib/types/index.d.ts:63`）。`AsyncDisposable` 是 `acquireScope` 的返回形状（同文件
+ * `:162-164`，返回 `{ key } & AsyncDisposable`），两者别混。
  */
 type PresetDeregister = (() => Promise<void>) | undefined
 

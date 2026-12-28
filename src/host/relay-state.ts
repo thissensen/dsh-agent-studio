@@ -2,7 +2,7 @@
  * 模型自动降级中转层的纯逻辑：候选链、状态机、事件与通知数据。
  *
  * **为什么单独成一层。** v4 会话把「重试链」的身份定义成 `(turn, step, provider, policyKey)`
- * （`dsh-session-persistence-jsonl/lib/worker.cjs:12446-12462`）：同一条链上的 `retry` 要从 1
+ * （`dsh-session-persistence-jsonl/lib/worker.cjs:12353-12386`）：同一条链上的 `retry` 要从 1
  * 逐条 +1，一条链只认一个 `retryId`。中转层对外永远自称一个 provider（`RELAY_PROVIDER`），
  * 候选的真实身份只能靠 `policyKey` 承住——换候选后开的是另一条链，不撞旧链的不变量。
  * 判定与数据构造都在这里定形，宿主层只负责把结果交给 `session.append`。
@@ -22,7 +22,7 @@ import type { AgentConfig, ModelConfig } from './types.js'
 export const RELAY_PROVIDER = 'studio-relay'
 
 /**
- * 平台默认的可重试错误码：rc.1 的 `DEFAULT_RETRYABLE_CODES` 六码，顺序照抄
+ * 平台默认的可重试错误码：`DEFAULT_RETRYABLE_CODES` 六码，顺序照抄
  * （`dsh-llm/src/retry-policy.ts:19-26`）。策略缺席时的兜底。
  *
  * 不能少 `INVALID_TOOL_ARGUMENTS`（`dsh-llm/src/error.ts:50`）：模型吐坏参数那次失败平台
@@ -83,7 +83,7 @@ export interface RelayState {
 export type RelayDecision =
     | { kind: 'retry'; route: CompleteRoute; retry: number; policyKey: string }
     | { kind: 'switch'; route: CompleteRoute; from: CompleteRoute; policyKey: string }
-    | { kind: 'yield'; reason: 'overflow' | 'exhausted' }
+    | { kind: 'yield'; reason: 'overflow' | 'image-offload' | 'aborted' | 'exhausted' }
 
 /**
  * 一条配置里的候选：provider 与 model 都填了才算候选。
@@ -258,7 +258,7 @@ export function backoffDelayOf(retry: number): number {
  *
  * **为什么不能照抄平台的 `retryPolicyKey()`（mode/maxRetries/码表/退避打包成 JSON）。**
  * v4 会话把重试链的身份定义为 `(turn, step, provider, policyKey)`
- * （`dsh-session-persistence-jsonl/lib/worker.cjs:12446-12462`），并要求同一条链上 `retry` 从 1
+ * （`dsh-session-persistence-jsonl/lib/worker.cjs:12353-12386`），并要求同一条链上 `retry` 从 1
  * 逐条 +1、一条链只有一个 `retryId`。中转层的 provider 恒为 `'studio-relay'`：同一个
  * `policyKey` 下换候选，平台会认为这还是原来那条链，于是 `retry` 从头计数、`retryId` 换人，
  * 直接违反不变量，整份会话读不回来。把候选的真实 provider/model 编进 `policyKey`，换候选
@@ -270,7 +270,7 @@ export function policyKeyOf(route: CompleteRoute): string {
 
 /** `decideFailure` 的输入。 */
 export interface DecideFailureInput {
-    /** 平台失败码（`agent/request-error` payload 里的 `failure.code`）。 */
+    /** 平台失败码（`agent/request-finish` payload 里的 `reason.failure.code`）。 */
     code: string
     state: RelayState
     chain: RelayChain
@@ -291,6 +291,15 @@ export function decideFailure(input: DecideFailureInput): RelayDecision {
 
     // 上下文超限不换候选：换个模型也不会让这段对话变短，交给平台的压缩自愈。
     if (input.code === 'CONTEXT_WINDOW_EXCEEDED') return { kind: 'yield', reason: 'overflow' }
+
+    // 图片超出请求预算同理（`dsh-llm/src/error.ts:33,236`）：平台会卸掉最旧的几张图片后原地重试
+    // （`dsh-compaction-image-offload/src/index.ts:27-34`）。换候选既绕开那条自愈通道，又把
+    // 「换模型」花在一次平台自己能收场的失败上。
+    if (input.code === 'IMAGE_OFFLOAD_REQUIRED') return { kind: 'yield', reason: 'image-offload' }
+
+    // 中止不是故障：provider 侧的中止也带 `ABORTED` 走到这里（回合信号还没拉响，
+    // `dsh-llm/src/index.ts:1206`）——换候选等于把「用户点了停止」变成换一个模型再来一次。
+    if (input.code === 'ABORTED') return { kind: 'yield', reason: 'aborted' }
 
     const current = routeAt(chain, state.candidateIndex)
     // 平台策略本身不允许空码表，空数组只可能是脏数据：与 `retryableCodesOf` 同口径退回默认六码。

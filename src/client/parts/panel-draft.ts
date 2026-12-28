@@ -343,12 +343,13 @@ export function setLabel(set: DraftItem | undefined, t: Translate): string {
 /**
  * 平台**内置预设**的名字与说明键。
  *
- * 平台不发布这 4 个预设的 `name` / `description` —— 判据与平台一致（`dsh-agent-preset-registry`
+ * 平台不发布这 5 个预设的 `name` / `description` —— 判据与平台一致（`dsh-agent-preset-registry`
  * 的 `isBuiltInPreset()`：没发布名字且 id 命中这张表），文案由**客户端字典**给。
  * 面板直接读 `name` 的话，整排 Tab 会显示成 `standard` / `ptc`。
  */
 export const BUILT_IN_PRESET_KEYS: Record<string, { name: CopyKey; hint: CopyKey }> = {
     standard: { name: 'preset.builtIn.standard', hint: 'preset.builtIn.standardHint' },
+    chat: { name: 'preset.builtIn.chat', hint: 'preset.builtIn.chatHint' },
     ptc: { name: 'preset.builtIn.ptc', hint: 'preset.builtIn.ptcHint' },
     minimal: { name: 'preset.builtIn.minimal', hint: 'preset.builtIn.minimalHint' },
     cordis: { name: 'preset.builtIn.cordis', hint: 'preset.builtIn.cordisHint' },

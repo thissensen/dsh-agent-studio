@@ -707,7 +707,7 @@ export function mountApi(ctx: Ctx, logger: Logger, deps: ApiDeps): void {
     const trustedHosts: string[] = Array.isArray(declaredHosts) ? (declaredHosts as string[]) : []
 
     // 绑定地址也走取值式：平台 `dsh-host-webserver` 的 `get host()` 给的是配置里那一个具体的
-    // 本机 IP 字面量（凭据：`<DSH 安装目录>/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js:297`
+    // 本机 IP 字面量（凭据：`<DSH 安装目录>/node_modules/@deepseek-ai/dsh-host-webserver/lib/index.js:343`
     // 的 `get host() { return this.config.host }`）⇒ 读不到就不放宽（围栏照旧只认回环与信任清单）。
     const webServer = ctx.webServer as WebServerService | undefined
     const bindHost = typeof webServer?.host === 'string' ? webServer.host : undefined

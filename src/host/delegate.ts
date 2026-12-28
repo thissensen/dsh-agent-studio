@@ -377,9 +377,11 @@ function activationSpecFor(agentConfig: AgentConfig | undefined, label: string, 
         chain = undefined
 
     } else if (isInherited) {
-        // 父会话当前路由就是这次要冻结的主候选。读法与平台的
-        // `parentAgentOptionsForDelegation` 同源：`parent.session.requestHeader()?.config`。
-        const parentRoute = completeRouteOf((parent as ModelAgent | undefined)?.session?.requestHeader?.()?.config)
+        // 父会话当前路由就是这次要冻结的主候选。读法与平台自己的
+        // `resolveChildAgentOptions` 同源：`parent.model.current()`
+        // （`dsh-subagent/src/child-agent.ts:80`）——它优先取「已选、还没发下一次请求」的新路由，
+        // 而 `requestHeader()` 只有上一次落盘的那份，会在父会话刚换模型时冻结到旧候选。
+        const parentRoute = completeRouteOf((parent as ModelAgent | undefined)?.model?.current?.())
         chain = chainWithInheritedHead(agentConfig, parentRoute)
 
     } else {

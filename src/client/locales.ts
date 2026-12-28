@@ -262,10 +262,12 @@ export const zh = {
     'preset.presentationFixedHint': '这一份构成不允许插件改写（见行尾说明）。',
 
     // ── 平台内置预设的显示名与说明────────────────────────────────────────
-    // 平台不发布这 4 个预设的 name / description（判据见 `panel.ts` 的 `presetText()`），
+    // 平台不发布这 5 个预设的 name / description（判据见 `panel-draft.ts` 的 `presetText()`），
     // 文案照平台字典抄（`dsh-client-ui-agent-preset` 的 presetStandardName 那一组）。
     'preset.builtIn.standard': '标准模式',
     'preset.builtIn.standardHint': '处理代码、文件和资料，适合大多数任务。Agent 会按需使用检索、编辑和终端等工具。',
+    'preset.builtIn.chat': '聊天模式',
+    'preset.builtIn.chatHint': '接近 DeepSeek 网页端的对话体验：按需联网搜索、阅读链接后作答。不读写文件，也不运行命令。',
     'preset.builtIn.ptc': 'PTC 模式',
     'preset.builtIn.ptcHint': '包含标准模式的所有能力，更适合批量调用工具，并对结果进行筛选、整理、去重、统计或汇总的任务。',
     'preset.builtIn.minimal': '极简模式',
@@ -595,6 +597,8 @@ export const en: Record<CopyKey, string> = {
     'preset.presentationFixedHint': 'This composition cannot be rewritten by the plugin (see the note).',
     'preset.builtIn.standard': 'Standard mode',
     'preset.builtIn.standardHint': 'Work with code, files, and information. Suitable for most tasks, with search, editing, terminal commands, and other tools available as needed.',
+    'preset.builtIn.chat': 'Chat mode',
+    'preset.builtIn.chatHint': 'A conversation close to DeepSeek Chat on the web. It searches the web and reads links as needed, and does not read or change files or run commands.',
     'preset.builtIn.ptc': 'PTC mode',
     'preset.builtIn.ptcHint': 'Includes all Standard mode capabilities. Better suited to tasks that call tools in batches and then filter, organize, deduplicate, count, or summarize the results.',
     'preset.builtIn.minimal': 'Minimal mode',

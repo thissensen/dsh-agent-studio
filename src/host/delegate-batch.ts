@@ -42,9 +42,11 @@ export interface SubagentResult {
     output?: JsonValue[]
 }
 
-/** 模型侧 agent 的最小形状（本插件只用到 `session` 的 id 与请求头，以及 `ctx`）。 */
+/** 模型侧 agent 的最小形状（本插件用到 `session` 的 id 与请求头、`model.current()`，以及 `ctx`）。 */
 export interface ModelAgent {
     session?: Pick<SessionLike, 'id' | 'requestHeader'>
+    /** 父 Agent 对「下一步走哪条路由」的选择：平台 `AgentModel.current()`（`dsh-agent/src/model-selection.ts:106-111`）。 */
+    model?: { current?(): unknown }
     ctx?: unknown
 }
 
